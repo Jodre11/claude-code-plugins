@@ -260,12 +260,26 @@ await voicePass(surfaced.filter(f => f.source === 'native'), phaseLog)
 const freshnessSection = buildFreshnessSection(tableFindings, housekeeperRan)
 const native = { ran: nativeRan, reason: nativeReason }
 const counts = countFindings(surfaced)
+const receipt = buildReceipt({
+    base,
+    headSha,
+    emptyTreeMode,
+    pathScope,
+    cliVersion,
+    native: {
+        ...native,
+        total: nativeRan ? parsed.findings.length : 0,
+        dropped: nativeFindings.filter(f => f.filtered === 'rule-source').length,
+    },
+    specialists,
+    notTriggered: CONDITIONAL.filter(([, on]) => on !== true).map(([d]) => d),
+})
 
 if (reviewMode === 'local') {
-    const bodyText = buildLocalReport(surfaced, freshnessSection, native)
+    const bodyText = buildLocalReport(surfaced, freshnessSection, native, receipt)
     return { verdict: 'NONE', bodyText, comments: [], native, counts, log: buildLogPayload(all, bodyText, phaseLog) }
 }
-const bodyText = buildBody(verdict, verdictReason, surfaced, freshnessSection, native)
+const bodyText = buildBody(verdict, verdictReason, surfaced, freshnessSection, native, receipt)
 const comments = renderComments(surfaced)
 return { verdict, bodyText, comments, native, counts, log: buildLogPayload(all, bodyText, phaseLog) }
 
@@ -615,7 +629,7 @@ function shortTitle(desc) {
 // The PR review body: the verdict headline, the index, body notes, the freshness table and
 // the marker. When native did not run the review can only be submitted as COMMENT, and the
 // headline says so (the host asks before posting it).
-function buildBody(verdictValue, reason, postedSet, freshness, nativeInfo) {
+function buildBody(verdictValue, reason, postedSet, freshness, nativeInfo, receipt) {
     const headline = nativeInfo.ran
         ? `**${verdictValue}** — ${reason}`
         : `**COMMENT** — native review did not run (${nativeInfo.reason}); static-analysis findings only`
@@ -625,13 +639,14 @@ function buildBody(verdictValue, reason, postedSet, freshness, nativeInfo) {
     const bodyNotes = renderBodyNotes(postedSet)
     if (bodyNotes) parts.push(`### Body notes\n\n${bodyNotes}`)
     if (freshness) parts.push(freshness)
+    if (receipt) parts.push(receipt)
     return withMarker(parts.join('\n\n'))
 }
 
 // Local (pre-review) report. There is no verdict and no inline thread to point to, so every
 // surfaced finding renders in full, with its source, co-located findings grouped as on the PR
 // path. A native-not-run note leads when native did not run, since there is no headline.
-function buildLocalReport(surfacedSet, freshness, nativeInfo) {
+function buildLocalReport(surfacedSet, freshness, nativeInfo, receipt) {
     const parts = []
     if (!nativeInfo.ran) parts.push(`> Native review did not run (${nativeInfo.reason}); static-analysis findings only.`)
     const groups = groupColocated(surfacedSet.filter(f => !isFileless(f)))
@@ -642,7 +657,43 @@ function buildLocalReport(surfacedSet, freshness, nativeInfo) {
     const bodyNotes = renderBodyNotes(surfacedSet, true)
     if (bodyNotes) parts.push(`### Body notes\n\n${bodyNotes}`)
     if (freshness) parts.push(freshness)
-    return parts.length ? parts.join('\n\n') : 'No findings.'
+    if (!parts.length) parts.push('No findings.')
+    if (receipt) parts.push(receipt)
+    return parts.join('\n\n')
+}
+
+// The review receipt: one line saying what this review covered, rendered in code from the run
+// itself so it cannot claim more than happened. It names the pinned range, whether native ran and
+// how many of its findings the personal-rule guard dropped, each static specialist's status, the
+// specialists the diff did not trigger, and the CLI version, whose built-in prompt native ran.
+function buildReceipt(r) {
+    const sha = s => (typeof s === 'string' && /^[0-9a-f]{40}$/.test(s) ? s.slice(0, 7) : plainReceiptText(s))
+    const range = `${r.emptyTreeMode ? 'empty tree' : sha(r.base)}...${sha(r.headSha)}`
+    const scope = r.pathScope ? ` in \`${plainReceiptText(r.pathScope)}\`` : ''
+    const plural = n => `${n} finding${n === 1 ? '' : 's'}`
+    const parts = [`Reviewed \`${range}\`${scope}`]
+    if (r.native.ran) {
+        const dropped = r.native.dropped ? `, ${r.native.dropped} dropped as personal rules` : ''
+        parts.push(`native: ran, ${plural(r.native.total)}${dropped}`)
+    } else {
+        parts.push(`native: did not run (${plainReceiptText(r.native.reason)})`)
+    }
+    for (const s of r.specialists) {
+        const reason = s.out.statusReason ? ` (${plainReceiptText(s.out.statusReason)})` : ''
+        parts.push(s.out.status === 'ok'
+            ? `${s.domain}: ok, ${plural((s.out.findings ?? []).length)}`
+            : `${s.domain}: ${s.out.status}${reason}`)
+    }
+    if (r.notTriggered.length) parts.push(`not triggered: ${r.notTriggered.join(', ')}`)
+    parts.push(`Claude Code ${plainReceiptText(r.cliVersion || 'unknown')}`)
+    return parts.join(' · ')
+}
+
+// A receipt field on one line, without backticks, at most 120 characters: a specialist's reason is
+// model text, and the receipt must stay one readable line.
+function plainReceiptText(value) {
+    const s = String(value ?? '?').replace(/`/g, '').replace(/\s+/g, ' ').trim()
+    return s.length > 120 ? `${s.slice(0, 117)}...` : s
 }
 
 // Render the housekeeper's table-routed findings as the Dependency Freshness section.

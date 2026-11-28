@@ -105,3 +105,63 @@ eye on it.
 The static analysers (ruff, eslint, jbinspect, trivy), the housekeeper, the GitHub posting and reply flow and the
 intent ledger. Qodo issues are graded by an llm judge against a description, and none of them is a dependency
 or IaC finding.
+
+## Thin check (PR C): native inside the suite against native alone
+
+**Outcome: FAIL.** The check from [`docs/specs/2026-11-26-thin-suite.md`](../specs/2026-11-26-thin-suite.md)
+asks whether native run inside the thin suite (#149, #150) finds what native run directly finds. Must-fix recall
+is equal, and bug recall is down 3.4 pp, within the eval's noise. Rule recall is down 9.9 pp, and that interval
+excludes zero. One cause is confirmed: review-core's personal-rule guard drops native findings that cite the
+repo's own rules as `/CLAUDE.md`.
+
+The thin arm is `/pre-review main` on the 12-PR decision set. Its `detect-*` and `mustfix-*` graders count only
+findings whose source is `native`, so the static analysers' findings do not count for or against it. The native
+arm was rerun beside it rather than reused, because the earlier per-run native results were not kept.
+
+| Run | Cases | Cost | Notes |
+|---|---|---|---|
+| Pilot | qodo-ghost-1 × thin × 1 | $1.61 | grader shake-out; not counted |
+| Check | 12 fixtures × thin, native × 3 | $81 plus $18 judging | CLI 2.1.332, 2026-11-28; 65 min at `-j 3` |
+
+The spec estimated about $45 plus judging for the thin arm; it cost $55 plus $8 judging ($1.54 a review against
+about $1.25).
+
+| Arm | BR | RR | NP | Must-fix | Cost/review | Wall-clock |
+|---|---|---|---|---|---|---|
+| native | 85.5 % | 49.5 % | 91.7 % | 72.6 % | $0.72 | 1.7 min |
+| thin | 82.1 % | 39.6 % | 88.9 % | 72.6 % | $1.54 | 3.7 min |
+
+| Thin − native | Point | 90 % CI |
+|---|---|---|
+| bug | −3.4 pp | [−9.5, +1.1] |
+| rule | −9.9 pp | [−15.7, −5.2] |
+| noise | −2.8 pp | [−16.7, +11.1] |
+| must-fix | +0.0 pp | [−3.4, +3.3] |
+
+The pass rule needs both recall lower bounds above −5 pp: bug −9.5 and rule −15.7, so neither is met. Noise is
+reported, not gated. Today's native arm reproduces the published one (BR 85.5 % against 86.3 %, RR 49.5 % against
+48.6 %).
+
+**Where the rule recall went.** Eight rule issues are found less often in the thin arm, and none more often apart
+from one (aspnetcore-4 i15, 0/3 to 1/3). Most are conventions native files as a `nit`: a block namespace, missing
+Arrange/Act/Assert comments, a hand-written error type instead of `thiserror`, an unregenerated schema, a missing
+`.changes` entry. Native names the repo's rule file in three ways: `CLAUDE.md` (63 times in the native arm), the
+eval repo's absolute path (27) and `/CLAUDE.md` (18). The guard (`citesOutsideRule` in `review-core.js`) treats
+`/CLAUDE.md` as an absolute path outside the repo, so it drops the finding as a personal rule. Run against the
+eval's citations, it keeps the first two forms and drops the third. One thin report says so: "native raised 9 and
+the review core dropped 2". The traces were not kept, so how much of the 9.9 pp this explains is not measured; a
+rerun of the thin arm after the guard fix measures it.
+
+**Validity.** One thin run of 36 is invalid: native returned a finding with no severity, and review-core rejected
+the whole array as the spec says (one malformed element means native did not run). The other 35 are valid.
+
+### Deviations
+
+- **Thin validity graders.** A thin run counts when its status line reports native as run and its report has no
+  "Native review did not run" note. The pilot's first version searched the trace for "did not run", which the
+  plugin's own prose also contains; it was replaced by the two final-message graders before the check.
+- **Regrade.** The status-line pattern accepted `native: ok` only, and models also write `native: ran (8
+  findings)`. It now accepts `ok` or `ran`, and was re-applied with `curate.py --regrade valid-native-ran` (9
+  verdicts flipped to pass; `curate.py` now regrades per arm, since native's grader of that name is an llm one).
+  Before the regrade, all three tauri PRs dropped out, and on the other 9 PRs the check also failed (bug lower
+  −12.5, rule lower −7.0).

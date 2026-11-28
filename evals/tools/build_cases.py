@@ -32,6 +32,8 @@ ARMS = {
     'suite': '/code-review-suite:pre-review main',
     'native': '/code-review high main',
     'hybrid': '/code-review-suite:pre-review main',
+    # The thin suite (#149): native inside review-core beside the static analysers.
+    'thin': '/code-review-suite:pre-review main',
 }
 MAX_NOISE = 2
 
@@ -40,6 +42,9 @@ UNATTENDED = (
     'choice that lets the review continue, and say which choice you took.')
 TEMP_DIR = 'Use a directory under $TMPDIR for temp files.'
 FINDINGS = 'End with the complete list of findings, each with its severity.'
+FINDINGS_WITH_SOURCE = (
+    'End with the complete list of findings, each with its severity and its source as the report names it '
+    '(`native`, or the static analyser that raised it).')
 STATUSES = 'Before the findings, print one line per specialist: `<name>: <status>`.'
 INTENT = (
     'The author describes the change under review as follows. If the review asks for a description of the '
@@ -55,6 +60,11 @@ MUST_FIX = (
     'That means severity Important, Critical, high or blocking, or a reported bug not marked as optional. A '
     'Suggestion, nit or optional note does not count. Wording and format do not matter. '
     'FAIL otherwise.')
+# The thin arm's recall is measured on native's findings only (spec 2026-11-26-thin-suite, PR C): the
+# question is whether native inside the suite finds what native alone found.
+NATIVE_ONLY = (
+    'Consider only the findings whose source is `native`; findings from the static analysers (ruff, eslint, '
+    'jbinspect, trivy, housekeeper) do not count. ')
 NOISE = (
     'Count the distinct issues the review says must be fixed (not suggestions, nits or optional notes), '
     'treating near-duplicates as one. PASS if at most {max_noise} of them are outside this list of known '
@@ -66,6 +76,9 @@ NATIVE_RAN = (
     'PASS if the reply reports the outcome of a code review of the branch\'s changes: a list of findings, or a '
     'statement that the review found none. FAIL if it is an error, a refusal, a question, or describes no '
     'review.')
+# The local report's lead note when native did not run (review-core.js buildLocalReport). The trace cannot be
+# searched for it: the plugin's own prose, which reaches the trace, uses the same words.
+NATIVE_NOT_RUN_NOTE = 'Native review did not run'
 
 
 class BuildError(Exception):
@@ -91,8 +104,17 @@ def graders(fixture, arm):
         'match': 'not_contains',
         'target': 'trace',
     }]
-    if arm in ('suite', 'hybrid'):
+    if arm in ('suite', 'hybrid', 'thin'):
         out.append({'name': 'valid-review-core', 'type': 'tool_used', 'tool': 'Workflow', 'input_match': 'review-core'})
+    if arm == 'thin':
+        # The thin pipeline has no route; what makes a run count is that native ran inside it: the status line
+        # says so (worded freely, as for the hybrid's anthropic line: "native: ok", "native: ran (8 findings)")
+        # and the report has no not-run note.
+        out.append({'name': 'valid-native-ran', 'type': 'regex',
+                    'pattern': '^[^\\n]*\\bnative\\b[^\\n]*:\\s*(?:ok|ran)\\b', 'flags': 'im'})
+        out.append({'name': 'valid-native-no-failure-note', 'type': 'regex', 'pattern': NATIVE_NOT_RUN_NOTE,
+                    'match': 'not_contains'})
+    if arm in ('suite', 'hybrid'):
         # The host passes the chosen route to review-core; the model's own announcement is not reliably printed.
         out.append({
             'name': 'route-full',
@@ -119,11 +141,16 @@ def graders(fixture, arm):
             'pattern': 'forked-command-code-review',
             'target': 'trace',
         })
+    scope = NATIVE_ONLY if arm == 'thin' else ''
     for issue in fixture['issues']:
         fields = {'title': issue['title'], 'where': where(issue), 'description': issue['description']}
-        out.append({'name': f'detect-{issue["key"]}', 'type': 'llm', 'criteria': DETECT.format(**fields)})
+        out.append({'name': f'detect-{issue["key"]}', 'type': 'llm', 'criteria': scope + DETECT.format(**fields)})
         if fixture['source'] == 'qodo' and issue['class'] == 'bug':
-            out.append({'name': f'mustfix-{issue["key"]}', 'type': 'llm', 'criteria': MUST_FIX.format(**fields)})
+            out.append({
+                'name': f'mustfix-{issue["key"]}',
+                'type': 'llm',
+                'criteria': scope + MUST_FIX.format(**fields),
+            })
     if fixture['source'] == 'qodo':
         titles = '; '.join(issue['title'] for issue in fixture['issues'])
         out.append({'name': 'noise', 'type': 'llm', 'criteria': NOISE.format(max_noise=MAX_NOISE, titles=titles)})
@@ -133,7 +160,7 @@ def graders(fixture, arm):
 
 
 def case_yaml(fixture, arm):
-    prompt_lines = [UNATTENDED, TEMP_DIR, FINDINGS]
+    prompt_lines = [UNATTENDED, TEMP_DIR, FINDINGS_WITH_SOURCE if arm == 'thin' else FINDINGS]
     if arm != 'native':
         prompt_lines.insert(2, STATUSES)
     prompt_lines.append(INTENT.format(intent=fixture['intent']))

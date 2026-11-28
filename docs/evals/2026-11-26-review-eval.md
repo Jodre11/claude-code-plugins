@@ -108,8 +108,8 @@ or IaC finding.
 
 ## Thin check (PR C): native inside the suite against native alone
 
-**Outcome: PASS after the guard fix (#153); the first run failed.** The check from [`docs/specs/2026-11-26-thin-suite.md`](../specs/2026-11-26-thin-suite.md)
-asks whether native run inside the thin suite (#149, #150) finds what native run directly finds. Must-fix recall
+**Outcome: PASS after the guard fix (#153); the first run failed.** The check from
+[`docs/specs/2026-11-26-thin-suite.md`](../specs/2026-11-26-thin-suite.md) asks whether native run inside the thin suite (#149, #150) finds what native run directly finds. Must-fix recall
 is equal, and bug recall is down 3.4 pp, within the eval's noise. Rule recall is down 9.9 pp, and that interval
 excludes zero. The cause: review-core's personal-rule guard dropped native findings that cite the repo's own
 rules as `/CLAUDE.md`. With that fixed, a rerun of the thin arm passes, and rule recall is 3.6 pp above native's

@@ -247,6 +247,11 @@ test_thin_core_repo_rule_kept() {
         "repo rule: absolute repoDir CLAUDE.md cited → kept"
     assert_equals 'false' "$(_tc_cites 'Breaks lib/CLAUDE.md: "no globals".')" \
         "repo rule: nested repo CLAUDE.md cited → kept"
+    # The review eval's native arm cited the repo's rules this way in 20 of 108 citations.
+    assert_equals 'false' "$(_tc_cites "Breaks the /CLAUDE.md rule 'Error Types Must Use thiserror'.")" \
+        "repo rule: root-relative /CLAUDE.md cited → kept"
+    assert_equals 'true' "$(_tc_cites 'Breaks /etc/CLAUDE.md: "no print".')" \
+        "personal rule: any other absolute path outside repoDir → dropped"
 }
 
 test_thin_core_personal_path_mention_kept() {

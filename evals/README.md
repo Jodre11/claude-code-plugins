@@ -18,8 +18,8 @@ the hybrid key is retired. They are kept so the 2026-11-26 results stay reproduc
 arm is the check from [`docs/specs/2026-11-26-thin-suite.md`](../docs/specs/2026-11-26-thin-suite.md) (PR C): its
 `detect-*` and `mustfix-*` graders count only findings whose source is `native`, so `aggregate.py` compares
 native inside the suite with native run directly, and prints a `Thin check` (both recall lower bounds of thin −
-native above −5 pp). A thin run counts when its status line reports `native: ok` and its report has no "Native
-review did not run" note.
+native above −5 pp). A thin run counts when its status line reports native as `ok` or `ran` and its report has
+no "Native review did not run" note.
 
 ## Cases
 

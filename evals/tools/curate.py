@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_cases import graders  # noqa: E402  (the current grader definitions)
+from build_cases import ARMS, graders  # noqa: E402  (the current grader definitions)
 
 FLAGS = {'i': re.IGNORECASE, 'm': re.MULTILINE, 's': re.DOTALL}
 
@@ -29,20 +29,22 @@ def final_message(run):
 
 
 def current_regexes(names):
-    """Return {grader name: compiled pattern} for last-message regex graders, from a decision-set hybrid case."""
-    defs = graders({'set': 'decision', 'source': 'qodo', 'issues': []}, 'hybrid')
+    """Return {arm: {grader name: (compiled pattern, negated)}} for last-message regex graders of a decision case.
+
+    Per arm, because one name can be a regex in one arm and an llm grader in another (`valid-native-ran`); an
+    arm where the name is not a last-message regex keeps its verdicts.
+    """
     found = {}
-    for g in defs:
-        if g['name'] in names:
-            if g['type'] != 'regex' or g.get('target', 'last_message') != 'last_message':
-                raise SystemExit(f'curate: {g["name"]} is not a last-message regex grader')
-            flags = 0
-            for ch in g.get('flags', ''):
-                flags |= FLAGS[ch]
-            found[g['name']] = re.compile(g['pattern'], flags)
-    missing = set(names) - set(found)
+    for arm in ARMS:
+        for g in graders({'set': 'decision', 'source': 'qodo', 'issues': []}, arm):
+            if g['name'] in names and g['type'] == 'regex' and g.get('target', 'last_message') == 'last_message':
+                flags = 0
+                for ch in g.get('flags', ''):
+                    flags |= FLAGS[ch]
+                found.setdefault(arm, {})[g['name']] = (re.compile(g['pattern'], flags), g.get('match') == 'not_contains')
+    missing = set(names) - {name for by_name in found.values() for name in by_name}
     if missing:
-        raise SystemExit(f'curate: no such grader {sorted(missing)}')
+        raise SystemExit(f'curate: no last-message regex grader {sorted(missing)}')
     return found
 
 
@@ -63,11 +65,13 @@ def main():
             if fixture_id in args.drop:
                 dropped += len(case.get('arms', {}).get('with', []))
                 continue
+            arm_patterns = patterns.get(case['name'].rpartition('-')[2], {})
             for run in case.get('arms', {}).get('with', []):
                 text = final_message(run)
                 for g in run.get('graders', []):
-                    if g['name'] in patterns and text is not None:
-                        now = bool(patterns[g['name']].search(text))
+                    if g['name'] in arm_patterns and text is not None:
+                        pattern, negated = arm_patterns[g['name']]
+                        now = bool(pattern.search(text)) != negated
                         if now != g.get('passed'):
                             g['passed'] = now
                             g['explanation'] = f'regraded by curate.py with the current pattern: {now}'

@@ -108,9 +108,10 @@ def graders(fixture, arm):
         out.append({'name': 'valid-review-core', 'type': 'tool_used', 'tool': 'Workflow', 'input_match': 'review-core'})
     if arm == 'thin':
         # The thin pipeline has no route; what makes a run count is that native ran inside it: the status line
-        # says so (worded freely, as for the hybrid's anthropic line) and the report has no not-run note.
-        out.append({'name': 'valid-native-ran', 'type': 'regex', 'pattern': '^[^\\n]*\\bnative\\b[^\\n]*:\\s*ok\\b',
-                    'flags': 'im'})
+        # says so (worded freely, as for the hybrid's anthropic line: "native: ok", "native: ran (8 findings)")
+        # and the report has no not-run note.
+        out.append({'name': 'valid-native-ran', 'type': 'regex',
+                    'pattern': '^[^\\n]*\\bnative\\b[^\\n]*:\\s*(?:ok|ran)\\b', 'flags': 'im'})
         out.append({'name': 'valid-native-no-failure-note', 'type': 'regex', 'pattern': NATIVE_NOT_RUN_NOTE,
                     'match': 'not_contains'})
     if arm in ('suite', 'hybrid'):

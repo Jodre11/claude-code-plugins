@@ -124,6 +124,19 @@ test_evals_curate_regrades_and_drops() {
     rm -rf "$tmp"
 }
 
+test_evals_curate_regrades_per_arm() {
+    local tmp out
+    tmp=$(mktemp -d)
+    python3 -I "$REPO_ROOT/tests/lib/_evals_fake_results.py" thincurate "$tmp/tc.json" > /dev/null
+    out=$(python3 -I "$(_ev_tools)/aggregate.py" "$tmp/tc.json" 2>&1)
+    assert_matches "thin: 1 of 1 runs invalid" "$out" "the old pattern makes every thin run invalid"
+    python3 -I "$(_ev_tools)/curate.py" "$tmp/tc.json" --regrade valid-native-ran >/dev/null
+    out=$(python3 -I "$(_ev_tools)/aggregate.py" "$tmp/tc.curated.json" 2>&1)
+    assert_matches "every run valid" "$out" \
+        "curate regrades the thin status line and leaves native's llm grader of the same name alone"
+    rm -rf "$tmp"
+}
+
 test_evals_aggregate_arms_subset_pairs_without_hybrid() {
     local tmp out
     tmp=$(mktemp -d)

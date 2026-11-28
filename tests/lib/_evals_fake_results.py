@@ -9,6 +9,7 @@ Scenarios (argv[1]):
   curate  as same, but every hybrid status line fails an old pattern -> fixed by curate.py
   thin    native and thin arms only; thin finds what native finds -> Thin check: PASS
   thinloss as thin, but thin misses every bug                   -> Thin check: FAIL
+  thincurate as thin, but every thin status line fails an old pattern -> fixed by curate.py
 """
 
 import json
@@ -24,6 +25,7 @@ COST = {
     'curate': {'suite': 2.0, 'native': 2.0, 'hybrid': 2.0},
     'thin': {'native': 0.8, 'thin': 1.2},
     'thinloss': {'native': 0.8, 'thin': 1.2},
+    'thincurate': {'native': 0.8, 'thin': 1.2},
 }
 
 
@@ -53,6 +55,15 @@ def run(fixture, arm, scenario, invalid):
             for g in graders:
                 if g['type'] == 'llm':
                     g['evidence'] = 'correctness: ok\nanthropic (plugin pipeline: review-1..4): ok\n\nFindings: none.'
+    if scenario == 'thincurate':
+        # The thin status line says "ran", which an older pattern rejected; native's valid-native-ran is an llm
+        # grader of the same name, whose verdict a regrade must leave alone.
+        if arm == 'thin':
+            graders.append(grader('valid-native-ran', False, llm=False))
+        text = 'native: ran (2 findings)\n\nFindings: none.' if arm == 'thin' else 'I found no problems.'
+        for g in graders:
+            if g['type'] == 'llm':
+                g['evidence'] = text
     return {'graders': graders, 'costUsd': COST[scenario][arm], 'judgeCostUsd': 0.1, 'durationSeconds': 600}
 
 

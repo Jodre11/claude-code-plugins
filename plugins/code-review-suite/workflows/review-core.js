@@ -857,8 +857,8 @@ function stripRepoDir(f, repoDir) {
 }
 
 // True when text cites, as a finding's rule source, a CLAUDE.md outside the reviewed repo: one
-// starting `~/`, or an absolute path not under repoDir. It fails closed, because a personal rule
-// that slips through is quoted in a posted comment. A citation is the path followed by a colon
+// starting `~/`, or an absolute path not under repoDir other than `/CLAUDE.md`. It fails closed,
+// because a personal rule that slips through is quoted in a posted comment. A citation is the path followed by a colon
 // or by "rule"; or the path directly after "breaks"; or a sentence before the path that holds a
 // rule word (violat-, "rule ", convention, "per ", against, or "breaks" + a determiner). Two
 // shapes are mentions and are kept: a path inside a longer code span, which quotes an example,
@@ -879,7 +879,10 @@ function citesOutsideRule(text, repoDir) {
     for (const m of text.matchAll(re)) {
         const path = m[0]
         const norm = path.replace(/\/{2,}/g, '/')
-        const outside = path.startsWith('~/') || (path.startsWith('/') && !roots.some(r => norm.startsWith(r + '/')))
+        // A bare `/CLAUDE.md` is native's repo-root notation (no personal or managed CLAUDE.md lives at the
+        // filesystem root), so it cites the repo's own rules.
+        const outside = path.startsWith('~/')
+            || (path.startsWith('/') && norm !== '/CLAUDE.md' && !roots.some(r => norm.startsWith(r + '/')))
         if (!outside) continue
         const end = m.index + path.length
         const span = spans.find(s => s.start < m.index && end <= s.end)

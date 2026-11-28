@@ -217,9 +217,10 @@ PR" and "raise as a follow-up" suffixes go with `routeFinding`.
   complete: the wrapper prompt carries `rule-sources.md`, and a native finding whose `failure_scenario` cites as
   its rule source a CLAUDE.md outside the reviewed repo is dropped and logged as `filtered: rule-source`. Outside
   means a path starting `~/`, or an absolute path not under `$REPO_DIR` (S1: native cites the project's own
-  CLAUDE.md by the worktree's absolute path, which must be kept). A finding that only mentions such a path, for
-  example a change to `rule-sources.md`, is kept. A paraphrased personal rule with no citation gets through; the
-  PR A live check measures how often. In S1 native cited `~/.claude/CLAUDE.md` every time it used a personal rule.
+  CLAUDE.md by the worktree's absolute path, which must be kept). A bare `/CLAUDE.md` is not outside: it is
+  native's repo-root notation, which the PR C eval found in 20 of 108 citations. A finding that only mentions
+  such a path, for example a change to `rule-sources.md`, is kept. A paraphrased personal rule with no citation
+  gets through; the PR A live check measures how often. In S1 native cited `~/.claude/CLAUDE.md` every time it used a personal rule.
 - **Anchors** (existing logic, now one function for every finding): file not in the diff, so the body; line not a
   changed line, so file-level; otherwise inline. Housekeeper findings stay exempt and go to the freshness table.
   Native honours a `Path scope:` itself (S2), and a stray finding outside the scope lands in the body by the
@@ -347,8 +348,9 @@ counts with counts by severity and source ("native", "ruff", …) and drop "pane
   including native not running; the text parse (the array with and without the `Skill … completed` header and
   with prose before it, `SKILL_ERROR`, no array, an element with a bad severity or a missing key, an empty array);
   the `nativeTarget` shape check (each of the three forms, and a rejected flag); the personal-rule filter
-  (`~/.claude/CLAUDE.md` as rule source dropped, a repo CLAUDE.md cited by repo-relative and by absolute
-  `$REPO_DIR` path kept, an absolute path outside `$REPO_DIR` dropped, a mention of a user-level path kept).
+  (`~/.claude/CLAUDE.md` as rule source dropped, a repo CLAUDE.md cited by repo-relative, by root-relative
+  `/CLAUDE.md` and by absolute `$REPO_DIR` path kept, an absolute path outside `$REPO_DIR` dropped, a mention of
+  a user-level path kept).
 - Live checks as in PR A; one `/address-pr-comments` run on a scratch PR the thin suite reviewed.
 
 ## Assumptions

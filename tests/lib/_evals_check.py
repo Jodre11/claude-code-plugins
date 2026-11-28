@@ -86,6 +86,8 @@ def check_cases(cases_dir):
             problems.append(f'{name}: weight is set; aggregate.py reads each grader on its own')
         if arm == 'hybrid' and 'decision' in case['tags'] and 'valid-anthropic-ok' not in names:
             problems.append(f'{name}: hybrid decision case without the anthropic validity grader')
+        if arm == 'thin' and 'valid-native-ran' not in names:
+            problems.append(f'{name}: thin case without the native-ran validity grader')
         if 'valid-plugin-under-test' not in names:
             problems.append(f'{name}: nothing checks the run used the working tree\'s plugin')
         if not (path.parent / 'fixture.sh').is_file():

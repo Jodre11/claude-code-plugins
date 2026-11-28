@@ -7,6 +7,8 @@ Scenarios (argv[1]):
   switch  every arm finds everything; native costs a quarter     -> SWITCH candidate
   invalid as same, but one decision case's native run is invalid -> that PR is dropped
   curate  as same, but every hybrid status line fails an old pattern -> fixed by curate.py
+  thin    native and thin arms only; thin finds what native finds -> Thin check: PASS
+  thinloss as thin, but thin misses every bug                   -> Thin check: FAIL
 """
 
 import json
@@ -20,6 +22,8 @@ COST = {
     'switch': {'suite': 2.0, 'native': 0.5, 'hybrid': 2.0},
     'invalid': {'suite': 2.0, 'native': 2.0, 'hybrid': 2.0},
     'curate': {'suite': 2.0, 'native': 2.0, 'hybrid': 2.0},
+    'thin': {'native': 0.8, 'thin': 1.2},
+    'thinloss': {'native': 0.8, 'thin': 1.2},
 }
 
 
@@ -33,7 +37,8 @@ def grader(name, passed, llm=True):
 def run(fixture, arm, scenario, invalid):
     graders = [grader('valid-review-core' if arm != 'native' else 'valid-native-ran', not invalid, arm == 'native')]
     for issue in fixture['issues']:
-        found = not (scenario == 'hybrid' and issue['class'] == 'bug' and arm != 'hybrid')
+        found = not (scenario == 'hybrid' and issue['class'] == 'bug' and arm != 'hybrid') and not (
+            scenario == 'thinloss' and issue['class'] == 'bug' and arm == 'thin')
         graders.append(grader(f'detect-{issue["key"]}', found))
         if fixture['source'] == 'qodo' and issue['class'] == 'bug':
             graders.append(grader(f'mustfix-{issue["key"]}', found))
@@ -57,7 +62,7 @@ def main():
     first_decision = next(f['id'] for f in fixtures if f['set'] == 'decision')
     cases = []
     for fixture in fixtures:
-        for arm in ('suite', 'native', 'hybrid'):
+        for arm in COST[scenario]:
             invalid = scenario == 'invalid' and fixture['id'] == first_decision and arm == 'native'
             cases.append({
                 'name': f'{fixture["id"]}-{arm}',

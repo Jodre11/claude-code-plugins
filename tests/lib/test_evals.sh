@@ -27,7 +27,7 @@ test_evals_cases_render_for_every_arm() {
     python3 -I "$(_ev_tools)/build_cases.py" --out "$tmp/cases" > /dev/null
     count=$(find "$tmp/cases" -name case.yaml | wc -l | tr -d ' ')
     fixtures=$(find "$REPO_ROOT/evals/fixtures" -name fixture.json | wc -l | tr -d ' ')
-    assert_equals "$((fixtures * 3))" "$count" "build_cases renders one case per fixture and arm"
+    assert_equals "$((fixtures * 4))" "$count" "build_cases renders one case per fixture and arm"
     out=$(python3 -I "$REPO_ROOT/tests/lib/_evals_check.py" cases "$tmp/cases" 2>&1)
     assert_equals "" "$out" "every rendered case is well formed"
     rm -rf "$tmp"
@@ -65,6 +65,37 @@ test_evals_aggregate_reaches_each_outcome() {
         out=$(python3 -I "$(_ev_tools)/aggregate.py" "$tmp/$scenario.json" 2>&1)
         assert_matches "\*\*Decision: $expected" "$out" "aggregate decides $expected on the $scenario scenario"
     done
+    rm -rf "$tmp"
+}
+
+test_evals_aggregate_thin_check() {
+    local tmp out
+    tmp=$(mktemp -d)
+    python3 -I "$REPO_ROOT/tests/lib/_evals_fake_results.py" thin "$tmp/thin.json" > /dev/null
+    out=$(python3 -I "$(_ev_tools)/aggregate.py" "$tmp/thin.json" 2>&1)
+    assert_matches "\*\*Thin check: PASS" "$out" "the thin check passes when thin finds what native finds"
+    assert_matches "thin − native \| bug" "$out" "aggregate reports thin against native"
+    assert_not_matches "\*\*Decision:" "$out" "without the suite arm there is no keep-or-switch decision"
+    python3 -I "$REPO_ROOT/tests/lib/_evals_fake_results.py" thinloss "$tmp/thinloss.json" > /dev/null
+    out=$(python3 -I "$(_ev_tools)/aggregate.py" "$tmp/thinloss.json" 2>&1)
+    assert_matches "\*\*Thin check: FAIL" "$out" "the thin check fails when thin misses native's bugs"
+    rm -rf "$tmp"
+}
+
+test_evals_thin_grades_native_findings_only() {
+    local tmp case_file
+    tmp=$(mktemp -d)
+    python3 -I "$(_ev_tools)/build_cases.py" --fixture qodo-ghost-1 --arm thin --out "$tmp/cases" > /dev/null
+    case_file="$tmp/cases/qodo-ghost-1-thin/case.yaml"
+    assert_equals "0" "$(jq '[.graders[] | select(.name | test("^(detect|mustfix)-"))
+        | select(.criteria | startswith("Consider only the findings whose source is `native`") | not)] | length' \
+        "$case_file")" "every thin detect and must-fix grader counts native findings only"
+    assert_equals "not_contains" \
+        "$(jq -r '.graders[] | select(.name == "valid-native-no-failure-note") | .match' "$case_file")" \
+        "a thin run whose report says native did not run is invalid"
+    assert_matches "native" "$(jq -r '.graders[] | select(.name == "valid-native-ran") | .pattern' "$case_file")" \
+        "a thin run must report native's status as ok"
+    assert_not_matches "route-full" "$(cat "$case_file")" "the thin arm has no route to grade"
     rm -rf "$tmp"
 }
 

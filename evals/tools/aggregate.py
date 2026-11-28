@@ -17,7 +17,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = REPO_ROOT / 'evals' / 'fixtures'
-ARMS = ('suite', 'native', 'hybrid')
+ARMS = ('suite', 'native', 'hybrid', 'thin')
 RESAMPLES = 10_000
 CI = 0.90
 SEED = 20261125
@@ -171,6 +171,17 @@ def decide(diffs, cost):
     return 'KEEP', lines
 
 
+def thin_check(diffs):
+    """The thin suite's check (docs/specs/2026-11-26-thin-suite.md, PR C): native run inside the suite must
+    find what native run directly finds. Both lower bounds of thin − native recall, on native-sourced findings,
+    must sit above −5 pp. Noise is reported, not gated."""
+    br, rr = diffs[('thin', 'bug')], diffs[('thin', 'rule')]
+    if br[0] is None or rr[0] is None:
+        return 'NO ESTIMATE', 'bug or rule recall has no estimate'
+    holds = br[1] > -0.05 and rr[1] > -0.05
+    return ('PASS' if holds else 'FAIL'), f'BR lower {br[1]:+.3f}; RR lower {rr[1]:+.3f}; both must exceed -0.050'
+
+
 def pct(value):
     return '-' if value is None else f'{100 * value:.1f}%'
 
@@ -259,6 +270,8 @@ def main():
         pairs = [(a, 'suite', a) for a in ('hybrid', 'native') if a in arms and 'suite' in arms]
         if 'hybrid' in arms and 'native' in arms:
             pairs.append(('native-vs-hybrid', 'hybrid', 'native'))
+        if 'thin' in arms and 'native' in arms:
+            pairs.append(('thin', 'native', 'thin'))
         if pairs:
             out += [f'Differences, {CI:.0%} cluster-bootstrap CI over PRs ({RESAMPLES} resamples):', '',
                     '| Comparison | Metric | Point | CI |', '|---|---|---|---|']
@@ -271,6 +284,9 @@ def main():
             if 'suite' in cost:
                 verdict, reasons = decide(diffs, cost)
                 out += [f'**Decision: {verdict}**', ''] + [f'- {r}' for r in reasons] + ['']
+            if ('thin', 'bug') in diffs:
+                verdict, reason = thin_check(diffs)
+                out += [f'**Thin check: {verdict}**', '', f'- {reason}', '']
 
     sanity = sorted(i for i, f in fixtures.items() if f['set'] == 'sanity' and any((i, a) in valid for a in arms))
     if sanity:

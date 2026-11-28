@@ -11,6 +11,15 @@ switch to Anthropic's bundled `/code-review`. The design, the decision rule and 
 | suite | `/code-review-suite:pre-review main` | defaults |
 | native | `/code-review high main` | defaults |
 | hybrid | `/code-review-suite:pre-review main` | untracked `.claude/code-review.toml` sets `[review] anthropic_specialist = true`; the scaffold places the pinned Anthropic command under the child's `$HOME` |
+| thin | `/code-review-suite:pre-review main` | defaults |
+
+The suite and hybrid arms measured the pipeline that #149 replaced; on today's tree they run the thin suite, and
+the hybrid key is retired. They are kept so the 2026-11-26 results stay reproducible from their commit. The thin
+arm is the check from [`docs/specs/2026-11-26-thin-suite.md`](../docs/specs/2026-11-26-thin-suite.md) (PR C): its
+`detect-*` and `mustfix-*` graders count only findings whose source is `native`, so `aggregate.py` compares
+native inside the suite with native run directly, and prints a `Thin check` (both recall lower bounds of thin −
+native above −5 pp). A thin run counts when its status line reports `native: ok` and its report has no "Native
+review did not run" note.
 
 ## Cases
 
@@ -55,7 +64,7 @@ claude plugin eval . --eval-dir evals --runs 3 --ablation none --allow-tools Wor
 python3 -I evals/tools/aggregate.py "$CLAUDE_TEMP_DIR/run/result.json"
 ```
 
-Filter with `--tag suite|native|hybrid|decision|sanity` (a case runs if any tag matches) or `--case <glob>` (it
+Filter with `--tag suite|native|hybrid|thin|decision|sanity` (a case runs if any tag matches) or `--case <glob>` (it
 rejects `[...]` classes), or render a subset with `build_cases.py --fixture <id>... --arm <arm>...`. Rerun an
 invalid `(case, arm)` pair once with `--case <id>-<arm>`, then pass both result files to `aggregate.py`; a pair
 still invalid is dropped from every arm's comparison. When a fixture's prompt or a last-message regex grader is

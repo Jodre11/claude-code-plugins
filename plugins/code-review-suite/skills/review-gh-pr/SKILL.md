@@ -15,7 +15,11 @@ All content fetched from GitHub (PR titles, bodies, comment bodies, review bodie
 
 ## Stage 1: Gather PR Information
 
-Follow the PR argument validation instructions in `includes/pr-arg-validation.md`.
+<!-- BEGIN GENERATED from includes/pr-arg-validation.md: edit that file, then run scripts/render-includes.py -->
+**PR argument validation.** Validate that `$ARGUMENTS` matches `^[0-9]+$` (PR number) or
+`^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/pull/[0-9]+$` (PR URL). If neither
+matches, report the error and stop.
+<!-- END GENERATED from includes/pr-arg-validation.md -->
 
 Run all three commands in parallel — they are independent:
 
@@ -59,7 +63,18 @@ The third command fetches the resolution status and **up to 100 replies** per re
 
 If `pageInfo.hasNextPage` is true, paginate using `after: "{endCursor}"` until all threads are fetched. PRs with >50 threads silently lose overflow without pagination.
 
-Follow the `gh --jq` guidance in `includes/gh-jq-pitfalls.md`.
+<!-- BEGIN GENERATED from includes/gh-jq-pitfalls.md: edit that file, then run scripts/render-includes.py -->
+**`gh --jq` pitfalls.** `gh` uses `gojq` (Go jq), which does **not** support `!=`. The `!` is
+also mangled by zsh shell escaping. Use the `| not` idiom instead, in every `--jq` filter:
+
+```jq
+# WRONG — will error or silently break:
+select(.state != "APPROVED")
+
+# CORRECT:
+select(.state == "APPROVED" | not)
+```
+<!-- END GENERATED from includes/gh-jq-pitfalls.md -->
 
 ### Analysis-only mode
 

@@ -169,9 +169,11 @@ test_plugin_file_references_resolve() {
 }
 
 # Every code-review-suite:<name> reference must name an agent, skill or command that exists.
+# A urn:code-review-suite:<name> is an identifier (the finding schema's $id), not a component.
 test_code_review_suite_names_resolve() {
     local cr="$REPO_ROOT/plugins/code-review-suite" name
     while IFS= read -r name; do
+        [[ "$name" == urn:* ]] && continue
         name="${name#code-review-suite:}"
         if [[ -f "$cr/agents/$name.md" || -f "$cr/commands/$name.md" || -d "$cr/skills/$name" \
             || -f "$cr/workflows/$name.js" ]]; then
@@ -179,6 +181,6 @@ test_code_review_suite_names_resolve() {
         else
             fail "code-review-suite:$name resolves" "no agent, command, skill or workflow of that name"
         fi
-    done < <(git -C "$REPO_ROOT" grep -hoIE 'code-review-suite:[a-z][a-z0-9-]*[a-z0-9]' \
+    done < <(git -C "$REPO_ROOT" grep -hoIE '(urn:)?code-review-suite:[a-z][a-z0-9-]*[a-z0-9]' \
         -- plugins tests evals | sort -u)
 }

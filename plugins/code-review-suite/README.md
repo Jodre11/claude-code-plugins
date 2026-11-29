@@ -125,10 +125,11 @@ sets them, then ignores them.
 
 ## Prerequisites
 
-- Claude Code with the bundled `/code-review` skill, with model invocation enabled — no
-  `user-invocable-only` override for `code-review` in your settings, or the `native-reviewer`
-  agent cannot call it and every review runs on the static analysers alone
-- `reply-fit` plugin (same marketplace) — declared in `plugin.json` `dependencies`, so it installs with the suite; the suite does not load while it is disabled
+- Claude Code 2.1.332 or later, with the bundled `/code-review` skill and model invocation
+  enabled — no `user-invocable-only` override for `code-review` in your settings, or the
+  `native-reviewer` agent cannot call it and every review runs on the static analysers alone
+- `reply-fit` plugin (same marketplace) — declared in `plugin.json` `dependencies`, so it installs with the suite. It must be enabled in a settings source the session loads: Claude Code disables the whole suite while `reply-fit` is not enabled, with no error outside the `--debug` log (`dependency-unsatisfied`). A session started with `--setting-sources` that leaves out `user` does not see your user-level `enabledPlugins`; enable it in the project's `.claude/settings.json` instead (`"enabledPlugins": {"reply-fit@jodre11-plugins": true}`)
+- `jq` — required by the plugin's reviewer guard (`hooks/reviewer-guard.sh`); without it the guard cannot tell a reviewer's call from any other and lets every command through, so reviewers lose their read-only check
 - `gh` (GitHub CLI) — required for PR interactions; graceful fallback for base branch if absent
 - `jb` (JetBrains CLI) — optional, only needed for C# InspectCode analysis
 - `eslint` or `biome` — optional, only needed for JS/TS projects. The reviewer prefers project-local binaries (`<project>/node_modules/.bin/`) over global; install via the project's own `npm install` rather than globally.
@@ -136,8 +137,12 @@ sets them, then ignores them.
 - `trivy` (`brew install trivy`) — optional, only needed for IaC security analysis. First run on a clean machine fetches the policy DB (~10s slower); subsequent runs are fast.
 - `python3` ≥3.9 (macOS ships 3.9) — required for the `housekeeper-reviewer` dependency-freshness engine (`bin/housekeeper-freshness`). Checking `pyproject.toml` dependencies needs 3.11+ (`tomllib`); on an older Python the review says which `pyproject.toml` files it did not check. Stdlib only; no pip packages. Live runs need outbound HTTPS to npm, PyPI, container registries, and the GitHub API.
 - GitHub token (optional) — the engine looks up each Action's latest release on the GitHub API, which allows 60 unauthenticated requests an hour per IP address. Once that limit is hit it uses `GH_TOKEN` or `GITHUB_TOKEN` when set, otherwise `gh auth token` when `gh` is signed in, and then only for repositories GitHub reports as public, so a workflow in a fork PR cannot make the review reveal a private repository you can read. The token goes only to `api.github.com`, is not forwarded on a redirect, and is never printed.
-- **Background subagent dispatch:** When the housekeeper runs as a dispatched background subagent (the normal mode in `review-gh-pr`), the host machine must pre-authorise the `housekeeper-freshness` command in `hooks/allow-permissions.sh` and `permissions.allow` (pattern: `Bash(housekeeper-freshness:*)`). Without this, the subagent auto-denies the engine call. The same pattern applies to `ruff`, `trivy`, `eslint`, and `jb` — all static-analysis engine binaries require host-side permission for background dispatch.
+- **Background subagent dispatch:** When the housekeeper runs as a dispatched background subagent (the normal mode in `review-gh-pr`), the host machine must pre-authorise the `housekeeper-freshness` command in `permissions.allow` (pattern: `Bash(housekeeper-freshness:*)`). Without this, the subagent auto-denies the engine call. The same pattern applies to `ruff`, `trivy`, `eslint`, and `jb` — all static-analysis engine binaries require host-side permission for background dispatch.
 
 ## Installation
 
-    claude plugins install code-review-suite@jodre11-plugins
+Add the marketplace once, then install the suite as `code-review-suite@<marketplace>`, where
+`<marketplace>` is the name the marketplace was added under (`jodre11-plugins` for this one):
+
+    claude plugin marketplace add Jodre11/claude-code-plugins
+    claude plugin install code-review-suite@jodre11-plugins

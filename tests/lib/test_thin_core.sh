@@ -429,6 +429,44 @@ test_thin_core_native_not_run_causes() {
     assert_matches 'native target' "$reason" "not run: bundle.native.reason names the cause"
 }
 
+# --- The review receipt -----------------------------------------------------------
+
+test_thin_core_receipt_on_pr_body() {
+    local specs out body
+    specs='{"ruff":[{"file":"lib/a.py","line":2,"rule_id":"E501","severity":"Suggestion","description":"Long.","suggested_fix":"Wrap."}],"housekeeper":{"status":"skipped","statusReason":"no `registry`\naccess","findings":[]}}'
+    out=$(_tc_run "$(_tc_args)" "$(_tc_native_text "$_TC_NAT_IMPORTANT")" "$specs")
+    body=$(echo "$out" | jq -r '.bundle.bodyText')
+    assert_matches 'Reviewed `main\.\.\.bbbbbbb` · native: ran, 1 finding · ruff: ok, 1 finding · housekeeper: skipped \(no registry access\) · not triggered: jbinspect, eslint, trivy · Claude Code 2\.1\.332' \
+        "$body" "receipt: range, each specialist's status, the untriggered ones and the CLI version"
+    assert_matches '2\.1\.332
+
+<!-- code-review-suite -->$' "$body" "receipt: last before the review marker"
+}
+
+test_thin_core_receipt_counts_personal_rule_drops() {
+    local nat out
+    nat='[{"file":"stats.py","line":12,"summary":"No docstring. Fix: add one.","failure_scenario":"Breaks ~/.claude/CLAUDE.md: \"doc comments\".","severity":"nit"},{"file":"stats.py","line":17,"summary":"Off by one. Fix: add 1.","failure_scenario":"f([1,2,3],3) returns []","severity":"important"}]'
+    out=$(_tc_run "$(_tc_args local)" "$(_tc_native_text "$nat")")
+    assert_matches 'native: ran, 2 findings, 1 dropped as personal rules' "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "receipt: native's total and the personal-rule drops, in the local report"
+}
+
+test_thin_core_receipt_when_native_did_not_run() {
+    local out body
+    out=$(_tc_run "$(_tc_args local)" '"SKILL_ERROR: boom"')
+    body=$(echo "$out" | jq -r '.bundle.bodyText')
+    assert_matches 'native: did not run \(SKILL_ERROR: boom\)' "$body" "receipt: native not run, with the reason"
+    assert_not_matches 'native: ran' "$body" "receipt: never claims native ran when it did not"
+}
+
+test_thin_core_receipt_empty_tree_and_scope() {
+    local args out
+    args=$(_tc_args local "$_TC_REPO $_TC_EMPTY $_TC_HEAD -- lib" | jq -c '.emptyTreeMode = true | .base = "'"$_TC_EMPTY"'" | .pathScope = "lib"')
+    out=$(_tc_run "$args" "$(_tc_native_text '[]')")
+    assert_matches 'Reviewed `empty tree\.\.\.bbbbbbb` in `lib` · native: ran, 0 findings' \
+        "$(echo "$out" | jq -r '.bundle.bodyText')" "receipt: an empty-tree review and its path scope"
+}
+
 test_thin_core_none_carries_static_comments() {
     local specs out
     specs='{"ruff":[{"file":"lib/a.py","line":2,"rule_id":"E501","severity":"Important","description":"Line too long.","suggested_fix":"Wrap."}]}'

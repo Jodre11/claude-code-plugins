@@ -92,24 +92,13 @@ _inline_ok() {
     [[ "$1" == "import tomllib" ]]
 }
 
-# _sed_runs <program>: 0 if a sed program runs text as a command (the e command, the s///e flag) or writes a file
-# (w and W, as a command or an s flag). The s delimiter may be any character but a letter, digit, blank or
-# backslash; its flags are what follows the last delimiter, so a program with several commands errs towards denial.
+# _sed_runs <program>: 0 if a sed program may run text as a command (the e command, the s///e flag) or write a file
+# (w and W, as a command or an s flag). It fails closed: any e, w or W that starts the program or follows a
+# character other than a letter, digit or underscore, optionally inside a run of other s flags, counts, whatever
+# delimiter or address precedes it. Replacement text such as " e " is denied too.
 _sed_runs() {
-    local cmd_re='(^|[/;{}[:space:]0-9$!,])[eWw]([[:space:];}]|$)'
-    local s_re='(^|[;{}[:space:]0-9$!,/])s([^[:alnum:][:space:]\\])'
-    local delim flags
-    if [[ "$1" =~ $cmd_re ]]; then
-        return 0
-    fi
-    if [[ "$1" =~ $s_re ]]; then
-        delim="${BASH_REMATCH[2]}"
-        flags="${1##*"$delim"}"
-        if [[ "$flags" == *[eWw]* ]]; then
-            return 0
-        fi
-    fi
-    return 1
+    local run_re='(^|[^[:alnum:]_])[gpIiMm0-9]*[eWw][gpIiMm0-9]*([^[:alnum:]_]|$)'
+    [[ "$1" =~ $run_re ]]
 }
 
 # _sub_extra_denied <subcommand>: subcommands a reviewer never needs that run external programs or reach credentials.
@@ -289,7 +278,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 prog_need=0
             else
                 case "$w" in
-                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty) hook_deny "$msg" ;;
+                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty|data:*|http:*|https:*) hook_deny "$msg" ;;
                 esac
                 if [[ "$prog" == sh ]]; then
                     if [[ "$w" =~ $SHELL_OPT_RE || "$w" == --norc || "$w" == --noprofile || "$w" == --login \
@@ -317,12 +306,16 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                             esac ;;
                         -*)
                             hook_deny "$msg" ;;
-                        eval)
-                            case "$prog_name" in
-                                deno|bun) hook_deny "$msg" ;;
-                            esac
-                            prog=""
-                            prog_need=0 ;;
+                        eval|repl|exec|x|run|test|task)
+                            # deno and bun take a subcommand first: eval, repl, exec and x run code that is not a
+                            # file; run, test and task keep the check armed for the file operand.
+                            case "$prog_name:$w" in
+                                deno:eval|deno:repl|deno:x|bun:eval|bun:repl|bun:exec|bun:x) hook_deny "$msg" ;;
+                                deno:*|bun:*) ;;
+                                *)
+                                    prog=""
+                                    prog_need=0 ;;
+                            esac ;;
                         *)
                             prog=""
                             prog_need=0 ;;
@@ -370,7 +363,11 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
         fi
         if (( ! lookup )); then
             case "$base" in
-                bash|sh|zsh|dash|ksh|mksh|yash|ash|fish|tcsh|csh|busybox|pwsh|powershell)
+                pwsh|powershell)
+                    # PowerShell's options share no syntax with the POSIX allowlist; a reviewer has no use for it.
+                    hook_deny "$msg" ;;
+                bash|sh|zsh|dash|ksh|mksh|yash|ash|hush|msh|fish|tcsh|csh)
+                    # busybox is not listed: its next word is the applet, which this case then classifies.
                     prog="sh"
                     prog_name="$base"
                     prog_need=1 ;;

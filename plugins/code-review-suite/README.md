@@ -168,8 +168,9 @@ analysis_only = false  # true: run /review-gh-pr to the end but print the report
   `claude --debug`, then look in the log it names for `dependency-unsatisfied`: `reply-fit` must be
   enabled in a settings source the session loads (see Prerequisites).
 - **A review stops for approval:** run `/review-doctor` and add the rules it prints. `/review-gh-pr`
-  still asks for its base fetch and its `gh api` calls, by design: a rule that matched the fetch would
-  also allow `--upload-pack`, which runs a command, and posting is outward-facing.
+  still asks for its `git -C <worktree>` commands, its base fetch and its `gh api` calls, by design.
+  A rule that matched `git -C *` would match any git command, one that matched the fetch would also
+  allow `--upload-pack`, which runs a command, and posting is outward-facing.
 
 ## Installation
 

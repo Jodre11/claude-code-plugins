@@ -85,10 +85,13 @@ test_review_doctor_rules_are_valid_json() {
     _rd_env "$dir" "2.1.400"
     out=$(_rd_run "$dir")
     json=$(printf '%s\n' "$out" | sed -n '/^{$/,/^}$/p')
-    if printf '%s' "$json" | jq -e '.permissions.allow | index("Edit(//tmp/claude-*/**)")' >/dev/null; then
-        pass "review-doctor: the printed rules parse as JSON and allow writes to the session temp dir"
+    # A wildcard Edit rule would let the model write a JS file and load it with an ESLint flag.
+    local filter='.permissions.allow | index("Edit(//tmp/claude-*/changed-lines.txt)")
+        and (map(select(test("^Edit\\(.*/\\*\\*?\\)$"))) | length == 0)'
+    if printf '%s' "$json" | jq -e "$filter" >/dev/null; then
+        pass "review-doctor: the printed rules parse as JSON and allow writes only to the files the suite names"
     else
-        fail "review-doctor: the printed rules parse as JSON and allow writes to the session temp dir" "$json"
+        fail "review-doctor: the printed rules parse as JSON and allow writes only to the files the suite names" "$json"
     fi
     rm -rf "$dir"
 }

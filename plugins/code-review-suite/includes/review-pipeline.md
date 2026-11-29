@@ -53,9 +53,12 @@ ONCE, before Phase 0.55, and apply it to every command for the rest of the pipel
 - Otherwise `$REPO_DIR` is the current working directory (the historical behaviour —
   the review runs against the repo you are in).
 
-Validate `$REPO_DIR`: it must be an absolute path and `git -C "$REPO_DIR" rev-parse
---show-toplevel` must succeed. If a `Repo dir:` line was supplied but fails this check,
-report "Invalid repo dir: $REPO_DIR" and stop. Reject any value containing `..`.
+Set `$REPO_IS_CWD = true` when no `Repo dir:` line was given, otherwise `false`.
+
+Validate `$REPO_DIR`: it must be an absolute path and `git rev-parse --show-toplevel` (with
+`-C "$REPO_DIR"` when `$REPO_IS_CWD` is `false`) must succeed. If a `Repo dir:` line was
+supplied but fails this check, report "Invalid repo dir: $REPO_DIR" and stop. Reject any
+value containing `..`.
 
 `$REVIEW_MODE` is set by the command that carries this pipeline: `local` for
 `/pre-review`, `pr` for `/review-gh-pr`.
@@ -70,17 +73,18 @@ all, reviews normally.
 **Apply these two rules to EVERY command in every phase below — they are not repeated at
 each call site:**
 
-1. Run every `git` command as `git -C "$REPO_DIR" …`. The bare `git` forms written
-   throughout this document are shorthand; the `-C "$REPO_DIR"` is mandatory.
+1. While `$REPO_IS_CWD` is `true`, run every `git` command bare, exactly as written. Once
+   it is `false`, run every `git` command as `git -C "$REPO_DIR" …`, including the bare
+   forms written throughout this document. Claude Code treats a read-only `git` command
+   in the current directory as safe, but asks before every `git -C`, so the bare form is
+   what lets `/pre-review` run without a permission prompt.
 2. Pass `--repo "$OWNER_REPO"` to every `gh pr …` and `gh api repos/{owner}/{repo}/…`
    command (substitute `$OWNER_REPO` for the `{owner}/{repo}` placeholders). `gh api
    user` and `gh api graphql` take no `--repo`; supply the owner/repo inside their
    query instead.
 
-When `$REPO_DIR` is the current working directory AND it is the repo you are already in,
-both rules are no-ops in effect — `git -C "$REPO_DIR"` and a cwd-inferred `gh` behave
-exactly as the bare forms did. Threading them unconditionally is what lets the pipeline
-target a PR in a repository other than the current directory.
+Threading `-C` and `--repo` is what lets the pipeline target a PR in a repository other
+than the current directory, or the worktree Phase -0.5 creates.
 
 Set the session temp dir ONCE: `$RESOLVED_TEMP_DIR` = `/tmp/claude-${CLAUDE_SESSION_ID}/`.
 Claude Code writes the session ID into this text when it loads the skill, so the value is
@@ -104,7 +108,7 @@ Resolve the mode below, first match wins:
 
 1. **External worktree supplied.** If `$ARGUMENTS` contains a
    `Worktree: <abs-path>` line, set `$REPO_DIR` to that path, set
-   `$WORKTREE_OWNED = false`, and skip both creation and teardown. The supplier
+   `$REPO_IS_CWD = false` and `$WORKTREE_OWNED = false`, and skip both creation and teardown. The supplier
    (e.g. shakedown) owns that worktree's lifecycle. Validate the path is
    absolute and `git -C "$REPO_DIR" rev-parse --show-toplevel` succeeds; if not,
    report `Invalid worktree: $REPO_DIR` and stop.
@@ -150,7 +154,7 @@ Resolve the mode below, first match wins:
      On a **non-zero exit**, hard-halt with the helper's stderr message and run
      no review — never analyse an unverified tree.
    - On success, capture the printed absolute path. Reassign `$REPO_DIR` to it,
-     set `$WORKTREE_OWNED = true`, and pin `$HEAD_SHA = $EXPECTED_HEAD_SHA` for
+     set `$REPO_IS_CWD = false` and `$WORKTREE_OWNED = true`, and pin `$HEAD_SHA = $EXPECTED_HEAD_SHA` for
      the rest of the pipeline.
 
 Announce `> Phase -0.5: reviewing in worktree $REPO_DIR at $HEAD_SHA (base pinned to $BASE)`
@@ -197,7 +201,7 @@ gh pr view` and stop.
 ### 0.55.3 Verify the remote SHA is locally known
 
 ```bash
-git cat-file -e "$REMOTE_HEAD_SHA" 2>/dev/null
+git cat-file -e "$REMOTE_HEAD_SHA"
 ```
 
 If the command exits non-zero, the local clone has not fetched the commit
@@ -342,8 +346,8 @@ resolve the base now:
 
 Try these in order:
 1. If `$ARGUMENTS` is provided and non-empty, extract the base branch from it. If a `Base branch: <ref>` line is present, extract the ref after the colon. Otherwise, treat the entire value of `$ARGUMENTS` as a bare branch name.
-2. `gh pr view --json baseRefName -q .baseRefName 2>/dev/null` — use if a PR already exists
-3. Run `git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null` and strip the `refs/remotes/origin/` prefix from the output — default branch
+2. `gh pr view --json baseRefName -q .baseRefName` — use if a PR already exists
+3. Run `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix from the output — default branch
 4. Fall back to `main`
 
 Store as `$BASE`. If `$BASE` is exactly `EMPTY_TREE`, resolve it by running `git hash-object -t tree /dev/null` and store the resulting SHA as `$BASE`. Set `$EMPTY_TREE_MODE = true`. Otherwise set `$EMPTY_TREE_MODE = false`.
@@ -611,7 +615,7 @@ from values already validated, never by review-core's agents:
 - When `$EMPTY_TREE_MODE` is `true`: `$NATIVE_TARGET = $REPO_DIR $BASE $HEAD_SHA`.
 - Otherwise resolve `$NATIVE_BASE`. When `$BASE` matches `^[0-9a-f]{40}$`, `$NATIVE_BASE = $BASE`.
   When it is a branch name (local mode), run
-  `git -C "$REPO_DIR" rev-parse --verify "$BASE^{commit}"`, check the output matches
+  `git rev-parse --verify "$BASE^{commit}"` (with `-C` per Phase -1), check the output matches
   `^[0-9a-f]{40}$` and store it as `$NATIVE_BASE`; if either fails, report
   `Step 3.5 halt: could not resolve $BASE to a commit` and stop. Then
   `$NATIVE_TARGET = $REPO_DIR $NATIVE_BASE...$HEAD_SHA`.

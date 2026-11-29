@@ -118,3 +118,15 @@ test_owner_repo_slug_is_pr_mode_only() {
     assert_matches 'In `local` mode, skip the slug' "$pipeline" \
         "local mode skips the slug, so a repo without a GitHub origin reviews"
 }
+
+# Claude Code asks before every `git -C`, so the pipeline runs git bare while the repo is the cwd.
+test_git_runs_bare_in_the_current_repo() {
+    local pipeline
+    pipeline=$(cat "$(_pr_cr_dir)/includes/review-pipeline.md")
+    assert_matches 'While `\$REPO_IS_CWD` is `true`, run every `git` command bare' "$pipeline" \
+        "git runs bare while the reviewed repo is the current directory"
+    assert_not_matches 'the `-C "\$REPO_DIR"` is mandatory' "$pipeline" \
+        "the pipeline no longer mandates -C unconditionally"
+    assert_matches 'set `\$REPO_IS_CWD = false` and `\$WORKTREE_OWNED = true`' "$pipeline" \
+        "moving to the owned worktree switches git to -C"
+}

@@ -57,8 +57,8 @@ target a repository other than the current directory.
 This duplicates the logic in `includes/review-pipeline.md` "Step 1: Determine base branch" intentionally — specialists must resolve `$BASE` independently so they work standalone. Items 1–5 here must match `review-pipeline.md` Step 1 items 1–5. Changes to any of these locations must be mirrored in the others.
 
 1. If `$ARGUMENTS` is provided and non-empty, extract the base branch from it. If a `Base branch: <ref>` line is present, extract the ref after the colon. Otherwise, treat the entire value of `$ARGUMENTS` as a bare branch name.
-2. `gh pr view --json baseRefName -q .baseRefName 2>/dev/null` — use if a PR already exists
-3. Run `git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null` and strip the `refs/remotes/origin/` prefix from the output — default branch
+2. `gh pr view --json baseRefName -q .baseRefName` — use if a PR already exists
+3. Run `git symbolic-ref refs/remotes/origin/HEAD` and strip the `refs/remotes/origin/` prefix from the output — default branch
 4. Fall back to `main`
 
 Store as `$BASE`. If `$BASE` is exactly `EMPTY_TREE`, resolve it by running `git hash-object -t tree /dev/null` and store the resulting SHA as `$BASE`. Set `$EMPTY_TREE_MODE = true`. Otherwise set `$EMPTY_TREE_MODE = false`.
@@ -76,10 +76,10 @@ this step is a no-op. But when you are invoked directly against a live PR (no pi
 you are a reviewer; fetching is a read-only-mandate violation and is blocked by the
 reviewer guard. Only when `$EMPTY_TREE_MODE` is `false`:
 
-- Read the base SHA: `gh pr view --json baseRefOid -q .baseRefOid 2>/dev/null` (a read —
+- Read the base SHA: `gh pr view --json baseRefOid -q .baseRefOid` (a read —
   permitted). Store as `$EXPECTED_BASE_SHA`.
-- If `$EXPECTED_BASE_SHA` matches `^[0-9a-f]{40}$` AND `git cat-file -e "$EXPECTED_BASE_SHA"
-  2>/dev/null` succeeds (the base commit is already in the local object store — normally
+- If `$EXPECTED_BASE_SHA` matches `^[0-9a-f]{40}$` AND `git cat-file -e "$EXPECTED_BASE_SHA"`
+  succeeds (the base commit is already in the local object store — normally
   true; it is an ancestor of the head you were given), set `$BASE = $EXPECTED_BASE_SHA`.
 - Otherwise keep the bare `$BASE` and log a warning: `Base could not be origin-pinned (SHA
   absent locally; fetching would violate the read-only mandate) — diffing against bare

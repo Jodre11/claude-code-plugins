@@ -164,6 +164,10 @@ fi
 rules=(
     'Bash(claude --version)'
     'Bash(git fetch)'
+    'Bash(git rev-parse *)'
+    'Bash(git remote get-url origin)'
+    'Bash(git symbolic-ref refs/remotes/origin/HEAD)'
+    'Bash(git hash-object -t tree /dev/null)'
     'Bash(review-diff emit *)'
     'Bash(review-worktree *)'
     'Bash(durable-log-write *)'
@@ -173,8 +177,6 @@ rules=(
     'Bash(housekeeper-freshness --root . --changed-files-from *)'
     'Bash(ruff --version)'
     'Bash(ruff check --no-cache --output-format=json *)'
-    'Bash(nbqa --version)'
-    "Bash(nbqa --addopts='--no-cache --output-format=json' ruff *)"
     'Bash(trivy --version)'
     'Bash(trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 *)'
     'Bash(command -v eslint)'
@@ -194,10 +196,16 @@ rules+=(
     'Bash(gh pr checks *)'
     'Read(//tmp/claude-*/**)'
     'Read(//private/tmp/claude-*/**)'
-    'Edit(//tmp/claude-*/**)'
-    'Edit(//private/tmp/claude-*/**)'
-    'Read(~/.claude/code-review.toml)'
 )
+# Only the files the suite writes, all JSON or text: a rule that let the model write any file in
+# the temp dir would let it write a JS file and load it with an ESLint flag.
+for tmp in //tmp //private/tmp; do
+    for name in changed-lines.txt bundle-log.json durable-log-expected.json \
+        housekeeper-files.txt housekeeper-lines.txt; do
+        rules+=("Edit($tmp/claude-*/$name)")
+    done
+done
+rules+=('Read(~/.claude/code-review.toml)')
 
 echo
 echo "Add these to permissions.allow in ~/.claude/settings.json (every repo) or the repo's"
@@ -224,11 +232,16 @@ echo "- ESLint runs the repo's config file and jb evaluates its MSBuild files, b
 echo "  code; the suite skips both on fork PRs."
 echo "- The * in each rule also accepts extra flags after the fixed ones; Claude Code cannot"
 echo "  restrict an argument list further."
-echo "- /review-gh-pr still asks for two kinds of call: its git -C <repo> fetch origin <base>, since a"
-echo "  rule broad enough to match it would also allow --upload-pack, which runs a command; and"
-echo "  gh api calls (reading comments, posting the review), since posting is outward-facing."
+echo "- /review-gh-pr still asks for three kinds of call. Its git -C <worktree> commands ask"
+echo "  because a rule that matched them would match any git command. Its git fetch origin <base>"
+echo "  asks because a rule that matched it would also allow --upload-pack, which runs a command."
+echo "  Its gh api calls (reading comments, posting the review) ask because posting is outward-facing."
 echo "- The /tmp rules cover every claude-* directory, as the session ID changes each run. The"
-echo "  suite creates its own 0700 and refuses one another user owns; on a shared machine, leave"
-echo "  them out and approve each prompt instead."
+echo "  Edit rules name only the files the suite writes there. The suite creates its own 0700 and"
+echo "  refuses one another user owns; on a shared machine, leave the /tmp rules out and approve"
+echo "  each prompt instead."
+echo "- No rule is printed for nbqa (the notebook fallback for Ruff older than 0.6): it runs the"
+echo "  tool as python -m ruff from the repo, so a ruff.py in the repo would run. It asks instead;"
+echo "  upgrading Ruff removes the need for it."
 echo "- If /pre-review is missing, the suite did not load: start claude with --debug and look for"
 echo "  dependency-unsatisfied (reply-fit must be enabled in a settings source the session loads)."

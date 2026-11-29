@@ -41,9 +41,10 @@ Trivy writes its report to stdout, so a temp file is optional: you may stream th
 Single invocation across all matched files:
 
 ```
-trivy config --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 <list-of-changed-files>
+trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 <list-of-changed-files>
 ```
 
+- `--config=` (an empty value) stops trivy loading a `trivy.yaml` from the reviewed tree. Never drop it: on a PR from a fork that file is the fork author's, and its `output` key sends the report to any path they name, while `config-check` loads their own checks.
 - `--exit-code=0` so the agent doesn't error on findings.
 - `LOW` and `UNKNOWN` are filtered at the source via `--severity`.
 - Trivy caches its policy database at `~/.cache/trivy`. First run on a clean machine fetches the DB and is ~10s slower; subsequent runs are fast.

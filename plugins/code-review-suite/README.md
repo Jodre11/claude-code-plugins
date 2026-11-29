@@ -118,8 +118,9 @@ sets them, then ignores them.
   config from the head tree and `jb inspectcode` evaluates its MSBuild files, so either would
   run the PR's code. The receipt shows each as `skipped (fork PR: the tool would run the PR's
   code)`. There is no setting to turn this off: to lint a fork you trust, check it out and run
-  `/pre-review`. ruff, trivy, the housekeeper and native still run, and they read the fork's
-  content with Bash available, so what bounds a prompt injection there is your own
+  `/pre-review`. ruff, trivy, the housekeeper and native still run. trivy loads no `trivy.yaml`
+  and ruff writes no cache, so the fork's tool config cannot send a write elsewhere. They read
+  the fork's content with Bash available, so what bounds a prompt injection there is your own
   permission rules; the reviewer guard denies mutating git, but it is a tripwire, not a sandbox.
 
 ## Prerequisites

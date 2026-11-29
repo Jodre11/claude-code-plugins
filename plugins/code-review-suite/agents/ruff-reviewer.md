@@ -48,10 +48,12 @@ The temp-dir contract (`includes/static-analysis-context.md` §4) is satisfied b
 
 Ruff writes its JSON report to stdout (build/parse diagnostics, if any, go to stderr), so **no temp file is needed** — stream the JSON directly and parse it inline. `ruff check` exits non-zero when it reports findings; that is expected, not an error. Never invent or fall back to a bare `/tmp/` path.
 
-- `.py` files: `ruff check --output-format=json <changed-py-files>` — parse the stdout JSON inline.
-- `.ipynb` files (Ruff ≥ 0.6.0): `ruff check --output-format=json <changed-ipynb-files>` — parse the stdout JSON inline.
+Every ruff invocation carries `--no-cache`. Never drop it: the reviewed tree's ruff config is honoured for its rules, but on a PR from a fork that config is the fork author's, and its `cache-dir` would make ruff write to any directory they name.
+
+- `.py` files: `ruff check --no-cache --output-format=json <changed-py-files>` — parse the stdout JSON inline.
+- `.ipynb` files (Ruff ≥ 0.6.0): `ruff check --no-cache --output-format=json <changed-ipynb-files>` — parse the stdout JSON inline.
 - `.ipynb` files (`nbqa` fallback): one invocation per notebook because `nbqa` JSON `location.row` values refer to nbqa's internal `.py` extraction, not the source notebook. For each notebook:
-  1. `nbqa --addopts='--output-format=json' ruff <notebook>` — parse the stdout JSON inline.
+  1. `nbqa --addopts='--no-cache --output-format=json' ruff <notebook>` — parse the stdout JSON inline.
   2. Parse the `.ipynb` to map cell index + within-cell line back to the notebook's overall line space. Each finding's `location.row` field references the extraction; remap to the `.ipynb` source line.
   3. Apply `$CHANGED_LINES` filtering against the remapped notebook line numbers.
 

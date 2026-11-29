@@ -45,6 +45,10 @@ engine**. There is no inline dispatch fallback: the pipeline's Step 3.5 calls th
 unconditionally, and the orchestrator only posts the sealed bundle the Workflow returns. A
 plugin-shipped `PreToolUse(Agent)` hook (`hooks/reviewer-dispatch-observe.sh`) logs any
 main-session reviewer dispatch in observe mode, making the single-path guarantee measurable.
+A plugin-shipped `PreToolUse(Bash)` hook (`hooks/reviewer-guard.sh`, which needs `jq`) denies
+mutating git to the suite's `*-reviewer` agents. Every temp file a review writes goes under
+`/tmp/claude-<session-id>/`, which the hosts take from the session ID Claude Code substitutes
+into their text.
 
 1. **Inline prep** — target repository, ephemeral worktree (PR mode), branch freshness, the
    Phase 0.6 CI status gate, base branch determination, diff measurement and file-type

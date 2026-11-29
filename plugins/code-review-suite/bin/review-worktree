@@ -10,10 +10,10 @@
 #       immutable SHA under the session temp root, re-assert HEAD, print the
 #       absolute path. Exits non-zero and creates nothing on any failure.
 #       [tempRoot] (optional) pins the parent temp directory explicitly; the
-#       helper appends /review-worktrees to it. Callers should pass this rather
-#       than rely on env inference: CLAUDE_TEMP_DIR is set in the session's
-#       conversation context but is NOT exported into Bash subprocesses, so the
-#       env fallback silently lands under $TMPDIR (/var/folders on macOS).
+#       helper appends /review-worktrees to it. The pipeline passes the session
+#       temp dir (/tmp/claude-<session-id>/); a passed [tempRoot] is created
+#       with mode 0700 and refused when it is a symlink or another user owns
+#       it, because /tmp is shared.
 #   remove <worktreePath>
 #       Idempotent teardown. Exit 0 whether or not the path exists.
 #
@@ -35,6 +35,19 @@ _root() {
 _die() {
     echo "review-worktree: $*" >&2
     exit 1
+}
+
+# _session_dir <dir>: create <dir> 0700 if absent; die if it is a symlink or not owned by this user. Only the leaf is
+# checked: /tmp is itself a symlink on macOS.
+_session_dir() {
+    local dir="$1"
+    [[ -L "$dir" ]] && _die "refusing temp root that is a symlink: $dir"
+    if [[ ! -e "$dir" ]]; then
+        mkdir -p "$(dirname "$dir")" && mkdir -m 0700 "$dir" 2>/dev/null || [[ -d "$dir" ]] \
+            || _die "cannot create temp root: $dir"
+    fi
+    [[ -d "$dir" && ! -L "$dir" ]] || _die "temp root is not a directory: $dir"
+    [[ -O "$dir" ]] || _die "refusing temp root owned by another user: $dir"
 }
 
 # Canonicalise a path (resolving symlinks and ..). Prefers realpath; falls back
@@ -94,6 +107,10 @@ cmd_add() {
     [[ -n "$repo_dir" && -n "$branch" && -n "$expected_sha" ]] \
         || _die "add requires <repoDir> <branch> <expectedHeadSha> [tempRoot]"
     ROOT_OVERRIDE="$temp_root"
+    if [[ -n "$temp_root" ]]; then
+        temp_root="${temp_root%/}"
+        _session_dir "$temp_root"
+    fi
     [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]] \
         || _die "expected head SHA is not a 40-hex string: $expected_sha"
     git -C "$repo_dir" rev-parse --show-toplevel >/dev/null 2>&1 \

@@ -39,6 +39,6 @@ if [[ -f "$expected_md" ]]; then
     exit 0                              # the write happened -> disarmed
 fi
 
-reason="Durable full log NOT written for ${repo_slug}/${ident}-${sha}. A review ran this session with orchestration.full_log enabled, but ${expected_md} is missing. Complete Step 3.6: run bin/durable-log-write with the resolved --repo-slug/--ident/--sha and --payload \$CLAUDE_TEMP_DIR/bundle-log.json. If the write keeps failing, fix the cause or remove the breadcrumb at ${marker} to abandon this log."
+reason="Durable full log NOT written for ${repo_slug}/${ident}-${sha}. A review ran this session with orchestration.full_log enabled, but ${expected_md} is missing. Complete Step 3.6: run bin/durable-log-write with the resolved --repo-slug/--ident/--sha and --payload $TMP_BASE/claude-$session_id/bundle-log.json. If the write keeps failing, fix the cause or remove the breadcrumb at ${marker} to abandon this log."
 jq -cn --arg r "$reason" '{decision:"block", reason:$r}'
 exit 0

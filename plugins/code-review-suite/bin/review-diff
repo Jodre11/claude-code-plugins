@@ -19,15 +19,27 @@
 #       validation failure.
 #
 # Output dir: <outDir arg>, else ${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}
-# CLAUDE_TEMP_DIR is set in the session's conversation context but is NOT
-# exported into Bash subprocesses, so callers should pass <outDir> explicitly
-# rather than rely on the env fallback (which silently lands under $TMPDIR,
-# /var/folders on macOS).
+# The pipeline passes the session temp dir (/tmp/claude-<session-id>/) as
+# <outDir>; a passed <outDir> is created with mode 0700 and refused when it is
+# a symlink or another user owns it, because /tmp is shared.
 set -euo pipefail
 
 _die() {
     echo "review-diff: $*" >&2
     exit 1
+}
+
+# _session_dir <dir>: create <dir> 0700 if absent; die if it is a symlink or not owned by this user. Only the leaf is
+# checked: /tmp is itself a symlink on macOS.
+_session_dir() {
+    local dir="$1"
+    [[ -L "$dir" ]] && _die "refusing temp dir that is a symlink: $dir"
+    if [[ ! -e "$dir" ]]; then
+        mkdir -p "$(dirname "$dir")" && mkdir -m 0700 "$dir" 2>/dev/null || [[ -d "$dir" ]] \
+            || _die "cannot create output dir: $dir"
+    fi
+    [[ -d "$dir" && ! -L "$dir" ]] || _die "temp dir is not a directory: $dir"
+    [[ -O "$dir" ]] || _die "refusing temp dir owned by another user: $dir"
 }
 
 cmd_emit() {
@@ -64,9 +76,14 @@ cmd_emit() {
         esac
     fi
 
-    out_dir="${out_dir:-${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}}"
-    out_dir="${out_dir%/}"
-    mkdir -p "$out_dir" || _die "cannot create output dir: $out_dir"
+    if [[ -n "$out_dir" ]]; then
+        out_dir="${out_dir%/}"
+        _session_dir "$out_dir"
+    else
+        out_dir="${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}"
+        out_dir="${out_dir%/}"
+        mkdir -p "$out_dir" || _die "cannot create output dir: $out_dir"
+    fi
 
     # Build the range argument deterministically from the mode. This is the
     # whole point of the helper: the syntax is chosen here, in code, never by a

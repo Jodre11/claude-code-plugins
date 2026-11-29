@@ -108,11 +108,12 @@ or IaC finding.
 
 ## Thin check (PR C): native inside the suite against native alone
 
-**Outcome: FAIL.** The check from [`docs/specs/2026-11-26-thin-suite.md`](../specs/2026-11-26-thin-suite.md)
-asks whether native run inside the thin suite (#149, #150) finds what native run directly finds. Must-fix recall
+**Outcome: PASS after the guard fix (#153); the first run failed.** The check from
+[`docs/specs/2026-11-26-thin-suite.md`](../specs/2026-11-26-thin-suite.md) asks whether native run inside the thin suite (#149, #150) finds what native run directly finds. Must-fix recall
 is equal, and bug recall is down 3.4 pp, within the eval's noise. Rule recall is down 9.9 pp, and that interval
-excludes zero. One cause is confirmed: review-core's personal-rule guard drops native findings that cite the
-repo's own rules as `/CLAUDE.md`.
+excludes zero. The cause: review-core's personal-rule guard dropped native findings that cite the repo's own
+rules as `/CLAUDE.md`. With that fixed, a rerun of the thin arm passes, and rule recall is 3.6 pp above native's
+(below).
 
 The thin arm is `/pre-review main` on the 12-PR decision set. Its `detect-*` and `mustfix-*` graders count only
 findings whose source is `native`, so the static analysers' findings do not count for or against it. The native
@@ -165,3 +166,30 @@ the whole array as the spec says (one malformed element means native did not run
   verdicts flipped to pass; `curate.py` now regrades per arm, since native's grader of that name is an llm one).
   Before the regrade, all three tauri PRs dropped out, and on the other 9 PRs the check also failed (bug lower
   −12.5, rule lower −7.0).
+
+### Rerun after the guard fix
+
+**Thin check: PASS.** #153 keeps a native finding that cites `/CLAUDE.md`. The thin arm was rerun on the same
+12 PRs, three runs, on the same day and CLI (2.1.332), and compared with the native arm above: $57 plus $11
+judging, 43 min at `-j 3`.
+
+| Arm | BR | RR | NP | Must-fix | Cost/review | Wall-clock |
+|---|---|---|---|---|---|---|
+| native | 85.5 % | 49.5 % | 91.7 % | 72.6 % | $0.72 | 1.7 min |
+| thin | 85.5 % | 53.2 % | 77.8 % | 71.8 % | $1.58 | 3.5 min |
+
+| Thin − native | Point | 90 % CI |
+|---|---|---|
+| bug | +0.0 pp | [−1.8, +1.9] |
+| rule | +3.6 pp | [+0.9, +7.3] |
+| noise | −13.9 pp | [−33.3, +2.8] |
+| must-fix | −0.9 pp | [−4.5, +1.7] |
+
+Both lower bounds clear −5 pp (bug −1.8, rule +0.9). The guard explains the first run's rule loss: rule recall
+went from 9.9 pp below native to 3.6 pp above it. Noise is worse at the point estimate but within the eval's
+noise, and it is not gated. Unlike the recall graders, the noise grader counts every must-fix finding, so the
+static analysers' findings count against the thin arm by design.
+
+One run of 36 is invalid: its status line said `native: done, 6 findings`, a wording the pattern does not
+accept. It was left invalid rather than chasing wordings after the results were seen; the PR still pairs on its
+other two runs. A review receipt that review-core renders itself would remove this class of problem.

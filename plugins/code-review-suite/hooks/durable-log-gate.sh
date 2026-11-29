@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # durable-log-gate.sh — Stop-hook forcing function for the durable full log.
-# Arms off a session-scoped breadcrumb the host writes in Step 3.6; if a review
+# Arms off a session-scoped breadcrumb the host writes in Step 3.5, before the
+# review-core Workflow runs, so a turn that ends mid-review stays armed; if a review
 # in THIS session intended a durable log but the expected file is absent, block
 # turn-end with an executable corrective instruction. Inert on every non-review
 # turn. Session-scoped via the stdin session_id (reconstructs /tmp/claude-<sid>/),
@@ -39,6 +40,6 @@ if [[ -f "$expected_md" ]]; then
     exit 0                              # the write happened -> disarmed
 fi
 
-reason="Durable full log NOT written for ${repo_slug}/${ident}-${sha}. A review ran this session with orchestration.full_log enabled, but ${expected_md} is missing. Complete Step 3.6: run bin/durable-log-write with the resolved --repo-slug/--ident/--sha and --payload $TMP_BASE/claude-$session_id/bundle-log.json. If the write keeps failing, fix the cause or remove the breadcrumb at ${marker} to abandon this log."
+reason="Durable full log NOT written for ${repo_slug}/${ident}-${sha}. A review ran this session with orchestration.full_log enabled, but ${expected_md} is missing. Complete Step 3.6: run bin/durable-log-write with the resolved --repo-slug/--ident/--sha and --payload $TMP_BASE/claude-$session_id/bundle-log.json. If the review never finished (no bundle-log.json), or the write keeps failing, fix the cause or remove the breadcrumb at ${marker} to abandon this log."
 jq -cn --arg r "$reason" '{decision:"block", reason:$r}'
 exit 0

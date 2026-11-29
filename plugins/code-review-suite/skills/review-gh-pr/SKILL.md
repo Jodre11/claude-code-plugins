@@ -778,6 +778,12 @@ or `intent.trivial_paths.exclude_paths`, print one notice naming every such key 
 `> Retired config keys ignored in <file>: <key>, <key>. Remove them.` Then continue; the
 keys have no effect.
 
+**Arm the durable log.** Resolve `orchestration.full_log` as Step 3.6 describes. When it is
+`true`, do Step 3.6's steps 1 and 3 now, before the Workflow call: resolve the identity and
+`$LOG_TS`, and write the breadcrumb marker. A turn that ends while the Workflow runs then
+still leaves the Stop-hook gate armed, so the missing log is caught. Step 3.6 reuses the same
+identity and `$LOG_TS` and does not rewrite the marker.
+
 ```
 Workflow({ name: "code-review-suite:review-core", args: {
     agentPrompt: $AGENT_PROMPT,
@@ -844,9 +850,9 @@ When `true` **and** the bundle carries a `log` payload (`bundle.log`):
    breadcrumb marker so the Stop-hook gate self-matches.
    Stamp `$LOG_TS` = `date -u +%Y-%m-%dT%H:%M:%SZ`.
 2. `Write` the `bundle.log` object to `$RESOLVED_TEMP_DIR/bundle-log.json`.
-3. `Write` the breadcrumb marker `$RESOLVED_TEMP_DIR/durable-log-expected.json` — this arms the
-   Stop-hook gate, so it MUST be written before the writer call and MUST carry exactly these keys
-   (the 12-char `<sha>`):
+3. The breadcrumb marker `$RESOLVED_TEMP_DIR/durable-log-expected.json` arms the Stop-hook gate.
+   Step 3.5 wrote it before the Workflow call; if it is absent, `Write` it now, before the writer
+   call. It MUST carry exactly these keys (the 12-char `<sha>`):
 
    ```json
    {"repo_slug":"<repo-slug>","ident":"pr-$ARGUMENTS","sha":"<sha>","ts":"$LOG_TS"}

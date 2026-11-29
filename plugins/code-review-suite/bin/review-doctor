@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# review-doctor — read-only setup check for code-review-suite.
+#
+# Usage: review-doctor [--temp-dir <dir>] [--repo <dir>]
+#
+# Prints one line per check (ok / missing / warn, with the fix), then the
+# permissions.allow rules a review needs, as JSON to paste into a settings file.
+# It never changes a file and exits 0 unless its own arguments are wrong.
+
+set -uo pipefail
+
+MIN_CLAUDE="2.1.332"
+MIN_PYTHON="3.9"
+PYPROJECT_PYTHON="3.11"
+
+temp_dir=""
+repo_dir=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --temp-dir) temp_dir="${2:-}"; shift 2 ;;
+        --repo)     repo_dir="${2:-}"; shift 2 ;;
+        *)          echo "review-doctor: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+if [[ -z "$repo_dir" ]]; then
+    repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+fi
+
+line() {
+    printf '%-8s %s\n' "$1" "$2"
+}
+
+# ver_ge A B: true when dotted version A >= B.
+ver_ge() {
+    local IFS=.
+    local -a a=($1) b=($2)
+    local i x y
+    for ((i = 0; i < ${#b[@]} || i < ${#a[@]}; i++)); do
+        x="${a[i]:-0}"
+        y="${b[i]:-0}"
+        x="${x%%[!0-9]*}"
+        y="${y%%[!0-9]*}"
+        ((10#${x:-0} > 10#${y:-0})) && return 0
+        ((10#${x:-0} < 10#${y:-0})) && return 1
+    done
+    return 0
+}
+
+first_version() {
+    grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1
+}
+
+echo "code-review-suite setup check"
+echo
+
+# Claude Code
+if command -v claude >/dev/null 2>&1; then
+    v="$(claude --version 2>/dev/null | first_version)"
+    if [[ -n "$v" ]] && ver_ge "$v" "$MIN_CLAUDE"; then
+        line ok "Claude Code $v"
+    else
+        line warn "Claude Code ${v:-unknown}: needs $MIN_CLAUDE or later (run: claude update)"
+    fi
+else
+    line missing "claude not on PATH: install Claude Code $MIN_CLAUDE or later"
+fi
+
+# git
+if command -v git >/dev/null 2>&1; then
+    line ok "git $(git --version | first_version)"
+else
+    line missing "git: install git"
+fi
+
+# gh and its sign-in
+if command -v gh >/dev/null 2>&1; then
+    if gh auth status >/dev/null 2>&1; then
+        line ok "gh $(gh --version | first_version), signed in"
+    else
+        line warn "gh is not signed in: run gh auth login (needed for /review-gh-pr and /address-pr-comments)"
+    fi
+else
+    line missing "gh: install the GitHub CLI (https://cli.github.com); needed for PR reviews"
+fi
+
+# jq
+have_jq=0
+if command -v jq >/dev/null 2>&1; then
+    have_jq=1
+    line ok "jq $(jq --version 2>/dev/null | first_version)"
+else
+    line missing "jq: install jq; without it the reviewer guard lets every reviewer command through"
+fi
+
+# python3
+if command -v python3 >/dev/null 2>&1; then
+    v="$(python3 --version 2>&1 | first_version)"
+    if ! ver_ge "$v" "$MIN_PYTHON"; then
+        line warn "python3 $v: the housekeeper needs $MIN_PYTHON or later and is skipped"
+    elif ! ver_ge "$v" "$PYPROJECT_PYTHON"; then
+        line warn "python3 $v: pyproject.toml dependencies need $PYPROJECT_PYTHON or later; the review says which it skipped"
+    else
+        line ok "python3 $v"
+    fi
+else
+    line missing "python3: install Python $MIN_PYTHON or later for the housekeeper"
+fi
+
+# Optional engines
+for tool in ruff trivy jb; do
+    if command -v "$tool" >/dev/null 2>&1; then
+        line ok "$tool on PATH"
+    else
+        line missing "$tool (optional): its specialist is skipped"
+    fi
+done
+js_bins=()
+for tool in eslint biome; do
+    if [[ -x "$repo_dir/node_modules/.bin/$tool" ]]; then
+        js_bins+=("$repo_dir/node_modules/.bin/$tool")
+    fi
+    if command -v "$tool" >/dev/null 2>&1; then
+        js_bins+=("$(command -v "$tool")")
+    fi
+done
+if [[ ${#js_bins[@]} -gt 0 ]]; then
+    line ok "eslint/biome: ${js_bins[*]}"
+else
+    line missing "eslint/biome (optional): not on PATH or in node_modules/.bin; JS/TS is skipped"
+fi
+
+# skillOverrides that stop the native reviewer
+if [[ $have_jq -eq 1 ]]; then
+    blocked=""
+    for f in "$HOME/.claude/settings.json" "$repo_dir/.claude/settings.json" \
+        "$repo_dir/.claude/settings.local.json"; do
+        [[ -f "$f" ]] || continue
+        state="$(jq -r '.skillOverrides["code-review"] // empty' "$f" 2>/dev/null)"
+        if [[ "$state" == "user-invocable-only" || "$state" == "off" ]]; then
+            blocked="$f sets skillOverrides.code-review to \"$state\""
+        fi
+    done
+    if [[ -n "$blocked" ]]; then
+        line warn "$blocked: the native reviewer cannot run; remove the entry or set it to \"on\""
+    else
+        line ok "code-review skill is available to the native reviewer"
+    fi
+else
+    line warn "skillOverrides not checked (needs jq)"
+fi
+
+# Session temp dir
+if [[ -n "$temp_dir" ]]; then
+    probe_parent="$temp_dir"
+    [[ -d "$probe_parent" ]] || probe_parent="$(dirname "$temp_dir")"
+    if [[ -w "$probe_parent" ]]; then
+        line ok "temp dir $temp_dir is writable"
+    else
+        line warn "temp dir $temp_dir is not writable: a sandbox or permissions block /tmp/claude-*"
+    fi
+fi
+
+# Allow rules
+rules=(
+    'Bash(claude --version)'
+    'Bash(git fetch)'
+    'Bash(review-diff emit *)'
+    'Bash(review-worktree *)'
+    'Bash(durable-log-write *)'
+    'Bash(date -u +%Y-%m-%dT%H:%M:%SZ)'
+    'Bash(python3 --version)'
+    'Bash(command -v housekeeper-freshness)'
+    'Bash(housekeeper-freshness --root . --changed-files-from *)'
+    'Bash(ruff --version)'
+    'Bash(ruff check --no-cache --output-format=json *)'
+    'Bash(nbqa --version)'
+    "Bash(nbqa --addopts='--no-cache --output-format=json' ruff *)"
+    'Bash(trivy --version)'
+    'Bash(trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 *)'
+    'Bash(command -v eslint)'
+    'Bash(command -v biome)'
+)
+for bin in ${js_bins[@]+"${js_bins[@]}"}; do
+    rules+=("Bash($bin --version)")
+    case "$(basename "$bin")" in
+        eslint) rules+=("Bash($bin --format=json --no-warn-ignored *)") ;;
+        biome)  rules+=("Bash($bin check --reporter=json --files-ignore-unknown=true *)") ;;
+    esac
+done
+rules+=(
+    'Bash(jb --version)'
+    'Bash(jb inspectcode * --stdout --format=Xml --severity=WARNING)'
+    'Bash(gh pr view *)'
+    'Bash(gh pr checks *)'
+    'Read(//tmp/claude-*/**)'
+    'Read(//private/tmp/claude-*/**)'
+    'Edit(//tmp/claude-*/**)'
+    'Edit(//private/tmp/claude-*/**)'
+    'Read(~/.claude/code-review.toml)'
+)
+
+echo
+echo "Add these to permissions.allow in ~/.claude/settings.json (every repo) or the repo's"
+echo ".claude/settings.json. Rules in a project file apply only after you trust the folder."
+echo
+echo '{'
+echo '  "permissions": {'
+echo '    "allow": ['
+for i in "${!rules[@]}"; do
+    sep=","
+    [[ $i -eq $((${#rules[@]} - 1)) ]] && sep=""
+    rule="${rules[$i]//\\/\\\\}"
+    rule="${rule//\"/\\\"}"
+    printf '      "%s"%s\n' "$rule" "$sep"
+done
+echo '    ]'
+echo '  }'
+echo '}'
+echo
+echo "Notes:"
+echo "- ESLint and Biome run by absolute path. A project-local binary needs its own rule; run"
+echo "  /review-doctor from that repo to have it printed."
+echo "- ESLint runs the repo's config file and jb evaluates its MSBuild files, both of which are"
+echo "  code; the suite skips both on fork PRs."
+echo "- The * in each rule also accepts extra flags after the fixed ones; Claude Code cannot"
+echo "  restrict an argument list further."
+echo "- /review-gh-pr still asks for two kinds of call: its git -C <repo> fetch origin <base>, since a"
+echo "  rule broad enough to match it would also allow --upload-pack, which runs a command; and"
+echo "  gh api calls (reading comments, posting the review), since posting is outward-facing."
+echo "- The /tmp rules cover every claude-* directory, as the session ID changes each run. The"
+echo "  suite creates its own 0700 and refuses one another user owns; on a shared machine, leave"
+echo "  them out and approve each prompt instead."
+echo "- If /pre-review is missing, the suite did not load: start claude with --debug and look for"
+echo "  dependency-unsatisfied (reply-fit must be enabled in a settings source the session loads)."

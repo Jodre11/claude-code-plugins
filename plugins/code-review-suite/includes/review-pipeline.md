@@ -32,6 +32,18 @@ Follow these instructions exactly. Do not skip steps or reorder.
 > severity ladder), the plugin wins.
 <!-- END GENERATED from includes/rule-sources.md -->
 
+<!-- BEGIN GENERATED from includes/plain-commands.md: edit that file, then run scripts/render-includes.py -->
+> **ONE PLAIN COMMAND PER BASH CALL — MANDATORY**
+>
+> Run each shell command as its own Bash call, in the form these instructions write it. Never
+> join commands with `;`, `&&`, `||`, `|` or a newline, and never add `$(…)`, backticks, `cd`,
+> `echo` or a redirection that the instructions do not show. To use one command's output in
+> another, read it from the first call's result and write the literal value into the next
+> call. To read a file, use the Read tool, not `cat`. The Bash result already reports the exit
+> code, so never echo it. A batched or substituted command cannot be checked against the
+> user's permission rules: it stops the review for approval, or is denied.
+<!-- END GENERATED from includes/plain-commands.md -->
+
 ## Phase -1: Target repository
 
 Resolve `$REPO_DIR` — the absolute path to the git work-tree the review operates on —

@@ -147,7 +147,7 @@ test_dlg_writer_invoked_both_sites() {
     local cr missing f
     cr=$(_dlg_cr_dir); missing=()
     for f in "skills/review-gh-pr/SKILL.md" "commands/pre-review.md"; do
-        if ! grep -qF 'bin/durable-log-write' "$cr/$f" 2>/dev/null; then
+        if ! grep -qE '^[[:space:]]*durable-log-write --repo-slug ' "$cr/$f" 2>/dev/null; then
             missing+=("$f")
         fi
     done

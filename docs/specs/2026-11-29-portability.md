@@ -138,8 +138,8 @@ A throwaway plugin with one skill and one command whose bodies print `${CLAUDE_S
   - the session temp dir is writable (the command passes the path).
 - It then prints, unconditionally, the `permissions.allow` rules the background specialists need. It does not try
   to decide whether the user's existing rules cover them. ESLint and Biome run by absolute path when the project
-  has its own `node_modules`, so the printed rules cover the `PATH` binaries and say that a project-local binary
-  needs a project rule naming it; the exact rule syntax is checked against the Claude Code docs when PR 5 is built.
+  has its own `node_modules`, so the doctor prints a rule naming each binary it finds, on `PATH` and in the repo it
+  runs from; a project-local binary in another repo needs the doctor run there.
 - README: a configuration reference for `.claude/code-review.toml` (`orchestration.full_log`,
   `orchestration.analysis_only`) and the retired keys. It says that `~/.claude/code-review.toml` is the plugin's
   own config, so `--setting-sources` does not exclude it, and it has a "`/pre-review` is missing" entry: run with
@@ -149,14 +149,18 @@ A throwaway plugin with one skill and one command whose bodies print `${CLAUDE_S
   - The agents and the pipeline compose compound commands (`…; echo "exit=$?"`, `$(git rev-parse HEAD)`,
     `cd … &&`, pipes). Claude Code checks each part, so any part no rule covers prompts. The author's own Bash
     hook normally forces plain commands, which hid this. PR 5 adds a mandate to the pipeline and to every agent:
-    one plain command per Bash call, with no `;`, `&&`, `|`, `$(…)` or `cd`. It also ships `bin/` wrappers for the
-    static tools that take only file paths and print the exit status themselves, so a rule's `*` can only match
-    paths.
+    one plain command per Bash call, with no `;`, `&&`, `|`, `$(…)` or `cd`. Each agent keeps its current command
+    line, and `/review-doctor` prints rules pinned to its fixed prefix. A rule's trailing `*` also accepts extra
+    flags; the doctor's notes say so. `bin/` wrappers that take only file paths, so that `*` can only match paths,
+    are deferred to #165 (owner's decision, 2026-11-29).
   - The session temp dir `/tmp/claude-<sid>/` is outside the workspace, so reading and writing it prompts, and the
     session ID changes every run. `/review-doctor` prints Read and Edit rules for it, in both the `/tmp` and
     `/private/tmp` forms.
   - `claude --version` and the read of `~/.claude/code-review.toml` prompt. `/review-doctor` prints rules for
     both.
+  - The doctor prints no rule for `/review-gh-pr`'s `git -C <repo> fetch origin <base>`: git parses options after
+    the remote, so any rule that matched it would also admit `--upload-pack=<cmd>`. PR reviews ask for it once,
+    beside the `gh api` posts that ask by design. It allows only the exact `git fetch` that `/pre-review` runs.
 
 ## Acceptance
 
@@ -180,7 +184,9 @@ itself needs:
 - The fixture needs no remote: `/pre-review` stopped on a repo without a GitHub origin until #163 limited the
   `owner/repo` lookup to PR mode.
 
-The default-mode run is repeated after PR 5 merges.
+The default-mode run is repeated after PR 5 merges, with the fixture's rules replaced by what `/review-doctor`
+prints. It is PR 5's only validation: no eval spend (owner's decision, 2026-11-29). Pass: the same receipt, and no
+permission prompt from start to finish.
 
 ## Tests
 
@@ -194,6 +200,7 @@ The default-mode run is repeated after PR 5 merges.
   redirect to another host; the `tomllib`-missing note.
 - `review-doctor`: each check against a fixture HOME.
 - `tests/lib/test_render_includes.sh` lists the two new source/host pairs, and `render-includes.py --check` passes.
+- PR 5: `test_render_includes.sh` lists `includes/plain-commands.md` in the pipeline and every Bash-running agent.
 
 ## PR order
 

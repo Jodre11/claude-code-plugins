@@ -248,12 +248,12 @@ test_both_hosts_document_cog_jsonl() {
     else
         fail "host documents per-cog JSONL: writer binary" "writer binary must emit type:meta and type:cog rows"
     fi
-    # Both host call sites must invoke the writer.
+    # Both host call sites must invoke the writer by bare name, so `Bash(durable-log-write *)` matches.
     for file in skills/review-gh-pr/SKILL.md commands/pre-review.md; do
-        if grep -qF 'bin/durable-log-write' "$cr/$file"; then
+        if grep -qE '^[[:space:]]*durable-log-write --repo-slug ' "$cr/$file"; then
             pass "host invokes durable-log-write: $file"
         else
-            fail "host invokes durable-log-write: $file" "host must invoke bin/durable-log-write (writer owns JSONL format)"
+            fail "host invokes durable-log-write: $file" "host must invoke durable-log-write by bare name (writer owns JSONL format)"
         fi
     done
 }

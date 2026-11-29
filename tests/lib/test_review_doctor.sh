@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Tests for bin/review-doctor: each check against a fixture HOME and a stub PATH, and the
+# printed permission rules.
+
+_rd_bin() { echo "$REPO_ROOT/plugins/code-review-suite/bin/review-doctor"; }
+
+# _rd_env <dir> <claude-version> [with-jq]: a fixture HOME, repo and stub PATH under <dir>.
+_rd_env() {
+    local dir="$1" version="$2" with_jq="${3:-1}"
+    mkdir -p "$dir/home/.claude" "$dir/repo" "$dir/stub"
+    git init -q "$dir/repo"
+    printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$version" > "$dir/stub/claude"
+    chmod +x "$dir/stub/claude"
+    if [[ "$with_jq" == 1 ]]; then
+        ln -s "$(command -v jq)" "$dir/stub/jq"
+    fi
+}
+
+# _rd_run <dir>: run the doctor with only the stub dir and the system dirs on PATH.
+_rd_run() {
+    local dir="$1"
+    HOME="$dir/home" PATH="$dir/stub:/usr/bin:/bin" \
+        "$(_rd_bin)" --repo "$dir/repo" --temp-dir "$dir/tmp/claude-x/"
+}
+
+test_review_doctor_warns_on_old_claude() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.100"
+    out=$(_rd_run "$dir")
+    assert_matches 'warn +Claude Code 2\.1\.100: needs 2\.1\.332' "$out" \
+        "review-doctor: a Claude Code older than the minimum is a warn"
+    rm -rf "$dir"
+}
+
+test_review_doctor_accepts_current_claude() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    out=$(_rd_run "$dir")
+    assert_matches 'ok +Claude Code 2\.1\.400' "$out" "review-doctor: a current Claude Code is ok"
+    rm -rf "$dir"
+}
+
+test_review_doctor_flags_code_review_override() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    printf '{"skillOverrides":{"code-review":"user-invocable-only"}}\n' > "$dir/home/.claude/settings.json"
+    out=$(_rd_run "$dir")
+    assert_matches 'warn .*skillOverrides\.code-review to "user-invocable-only".*native reviewer cannot run' \
+        "$out" "review-doctor: a user-invocable-only override on code-review is a warn"
+    rm -rf "$dir"
+}
+
+test_review_doctor_reports_missing_jq() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400" 0
+    out=$(_rd_run "$dir")
+    if [[ -x /usr/bin/jq ]]; then
+        pass "review-doctor: missing jq (skipped: the system ships jq in /usr/bin)"
+    else
+        assert_matches 'missing +jq: .*reviewer guard' "$out" "review-doctor: a missing jq names the reviewer guard"
+    fi
+    rm -rf "$dir"
+}
+
+test_review_doctor_prints_project_local_eslint_rule() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    mkdir -p "$dir/repo/node_modules/.bin"
+    printf '#!/bin/sh\n' > "$dir/repo/node_modules/.bin/eslint"
+    chmod +x "$dir/repo/node_modules/.bin/eslint"
+    out=$(_rd_run "$dir")
+    assert_matches "Bash\\($dir/repo/node_modules/.bin/eslint --format=json --no-warn-ignored \\*\\)" "$out" \
+        "review-doctor: a project-local ESLint gets a rule naming its absolute path"
+    rm -rf "$dir"
+}
+
+test_review_doctor_rules_are_valid_json() {
+    local dir out json
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    out=$(_rd_run "$dir")
+    json=$(printf '%s\n' "$out" | sed -n '/^{$/,/^}$/p')
+    if printf '%s' "$json" | jq -e '.permissions.allow | index("Edit(//tmp/claude-*/**)")' >/dev/null; then
+        pass "review-doctor: the printed rules parse as JSON and allow writes to the session temp dir"
+    else
+        fail "review-doctor: the printed rules parse as JSON and allow writes to the session temp dir" "$json"
+    fi
+    rm -rf "$dir"
+}
+
+# git fetch parses options after the remote, so a prefix rule would also admit --upload-pack.
+test_review_doctor_pins_git_fetch_exactly() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    out=$(_rd_run "$dir")
+    assert_matches '"Bash\(git fetch\)"' "$out" "review-doctor: allows the bare git fetch"
+    assert_not_matches '"Bash\(git [^"]*fetch [^"]*\)"' "$out" "review-doctor: prints no open-ended git fetch rule"
+    rm -rf "$dir"
+}
+
+test_review_doctor_changes_nothing() {
+    local dir before after
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    before=$(find "$dir" | sort)
+    _rd_run "$dir" >/dev/null
+    after=$(find "$dir" | sort)
+    assert_equals "$before" "$after" "review-doctor: writes nothing"
+    rm -rf "$dir"
+}

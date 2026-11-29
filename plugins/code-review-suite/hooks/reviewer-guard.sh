@@ -27,12 +27,9 @@ if [[ -z "$cmd" ]]; then
 fi
 
 # agent_type arrives namespaced (e.g. code-review-suite:jbinspect-reviewer), or bare when the agent runs as the main
-# agent. This plugin's guard binds only its own reviewers: a namespaced type must carry this plugin's namespace.
+# agent. Every *-reviewer type is bound, whatever plugin ships it: a reviewer agent reports and never commits, and the
+# user-level guard this one replaced bound them all (spec-review:spec-reviewer has Bash too).
 agent_type=$(hook_field '.agent_type')
-case "$agent_type" in
-    code-review-suite:*) ;;
-    *:*) exit 0 ;;
-esac
 reviewer_type="${agent_type##*:}"
 case "$reviewer_type" in
     *-reviewer) ;;
@@ -92,13 +89,22 @@ _inline_ok() {
     [[ "$1" == "import tomllib" ]]
 }
 
-# _sed_runs <program>: 0 if a sed program may run text as a command (the e command, the s///e flag) or write a file
-# (w and W, as a command or an s flag). It fails closed: any e, w or W that starts the program or follows a
-# character other than a letter, digit or underscore, optionally inside a run of other s flags, counts, whatever
-# delimiter or address precedes it. Replacement text such as " e " is denied too.
-_sed_runs() {
-    local run_re='(^|[^[:alnum:]_])[gpIiMm0-9]*[eWw][gpIiMm0-9]*([^[:alnum:]_]|$)'
-    [[ "$1" =~ $run_re ]]
+# _sed_safe <program>: 0 if a sed program is one or more ;-separated commands of the forms a reviewer needs: an
+# optional address (a line number, $, or a /regex/, singly or as a range, optionally negated) and then p, d, q, =,
+# or s/regex/replacement/ with only the g, p, I, i and digit flags. Anything else (e, w, W, r, {…}, y, another
+# delimiter) is not judged and so fails closed: sed can run a command (e) or write a file (w) in more spellings
+# than a pattern can enumerate.
+SED_ADDR='([0-9]+|\$|/([^/\\]|\\.)*/)'
+SED_CMD="[[:space:]]*(${SED_ADDR}(,${SED_ADDR})?!?)?[[:space:]]*"
+SED_CMD+='([pdq=]|s/([^/\\]|\\.)*/([^/\\]|\\.)*/[gpIi0-9]*)[[:space:]]*'
+SED_SAFE_RE="^${SED_CMD}(;${SED_CMD})*;?[[:space:]]*\$"
+_sed_safe() {
+    [[ "$1" =~ $SED_SAFE_RE ]]
+}
+
+# _lower <text>: <text> in lower case (bash 3.2 has no ${x,,}).
+_lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
 
 # _sub_extra_denied <subcommand>: subcommands a reviewer never needs that run external programs or reach credentials.
@@ -143,6 +149,8 @@ reset_stage() {
     prog_skip=0
     tool=""
     tool_skip=0
+    sed_have=0
+    sed_next=0
     lookup=0
     cfg_value=0
     sub=""
@@ -277,9 +285,13 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 prog=""
                 prog_need=0
             else
+                # A program from stdin, or a URL or package specifier (data:, https:, npm:, jsr:...) in any case.
                 case "$w" in
-                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty|data:*|http:*|https:*) hook_deny "$msg" ;;
+                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty) hook_deny "$msg" ;;
                 esac
+                if [[ "$(_lower "$w")" =~ ^[a-z][a-z0-9+.-]*: ]]; then
+                    hook_deny "$msg"
+                fi
                 if [[ "$prog" == sh ]]; then
                     if [[ "$w" =~ $SHELL_OPT_RE || "$w" == --norc || "$w" == --noprofile || "$w" == --login \
                         || "$w" == --posix ]]; then
@@ -306,19 +318,23 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                             esac ;;
                         -*)
                             hook_deny "$msg" ;;
-                        eval|repl|exec|x|run|test|task)
-                            # deno and bun take a subcommand first: eval, repl, exec and x run code that is not a
-                            # file; run, test and task keep the check armed for the file operand.
-                            case "$prog_name:$w" in
-                                deno:eval|deno:repl|deno:x|bun:eval|bun:repl|bun:exec|bun:x) hook_deny "$msg" ;;
-                                deno:*|bun:*) ;;
+                        *)
+                            # deno and bun take a subcommand first. run, test and task keep the check armed for
+                            # the file operand and a file path runs that file; any other subcommand (eval, repl,
+                            # x, exec...) runs code that is not a file and is denied.
+                            case "$prog_name" in
+                                deno|bun)
+                                    case "$w" in
+                                        run|test|task) ;;
+                                        */*|*.*)
+                                            prog=""
+                                            prog_need=0 ;;
+                                        *) hook_deny "$msg" ;;
+                                    esac ;;
                                 *)
                                     prog=""
                                     prog_need=0 ;;
                             esac ;;
-                        *)
-                            prog=""
-                            prog_need=0 ;;
                     esac
                 fi
             fi
@@ -340,31 +356,50 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     *system*|*getline*|*'|'*) hook_deny "$msg" ;;
                 esac
             else
-                # sed runs a command with e and writes a file with w, W or -i; -e and --expression carry a program.
+                # sed: only the program forms _sed_safe accepts. The program is -e's value (separate, bundled as -ne,
+                # attached, or --expression=), else the first non-option word; later words are files. Options
+                # outside the read-only set (-i, -f and the rest) are denied.
                 prog_text=""
-                case "$w" in
-                    -f|--file) tool_skip=1 ;;
-                    --in-place*) hook_deny "$msg" ;;
-                    --expression=*) prog_text="${w#--expression=}" ;;
-                    --*) ;;
-                    -*)
-                        if [[ "$w" =~ ^-[A-Za-z]*i ]]; then
-                            hook_deny "$msg"
-                        fi
-                        if [[ "$w" =~ ^-[A-Za-z]*e(.+)$ ]]; then
-                            prog_text="${BASH_REMATCH[1]}"
-                        fi ;;
-                    *) prog_text="$w" ;;
-                esac
-                if [[ -n "$prog_text" ]] && _sed_runs "$prog_text"; then
-                    hook_deny "$msg"
+                prog_set=0
+                if (( sed_next )); then
+                    sed_next=0
+                    prog_text="$w"
+                    prog_set=1
+                elif [[ "$w" == --expression=* ]]; then
+                    prog_text="${w#--expression=}"
+                    prog_set=1
+                elif [[ "$w" =~ ^-[nErsuz]*e$ || "$w" == --expression ]]; then
+                    sed_next=1
+                elif [[ "$w" =~ ^-[nErsuz]*e(.+)$ ]]; then
+                    prog_text="${BASH_REMATCH[1]}"
+                    prog_set=1
+                elif [[ "$w" =~ ^-[nErsuz]+$ || "$w" == -- ]]; then
+                    :
+                elif [[ "$w" == -l ]]; then
+                    tool_skip=1
+                else
+                    case "$w" in
+                        --posix|--debug|--quiet|--silent|--regexp-extended|--null-data|--separate|--unbuffered|\
+                        --line-length=*) ;;
+                        -*) hook_deny "$msg" ;;
+                        *)
+                            if (( ! sed_have )); then
+                                prog_text="$w"
+                                prog_set=1
+                            fi ;;
+                    esac
+                fi
+                if (( prog_set )); then
+                    sed_have=1
+                    _sed_safe "$prog_text" || hook_deny "$msg"
                 fi
             fi
         fi
         if (( ! lookup )); then
             case "$base" in
-                pwsh|powershell)
-                    # PowerShell's options share no syntax with the POSIX allowlist; a reviewer has no use for it.
+                pwsh|powershell|bunx|pnpx)
+                    # PowerShell's options share no syntax with the POSIX allowlist, and bunx and pnpx fetch and run
+                    # a package; a reviewer has no use for either.
                     hook_deny "$msg" ;;
                 bash|sh|zsh|dash|ksh|mksh|yash|ash|hush|msh|fish|tcsh|csh)
                     # busybox is not listed: its next word is the applet, which this case then classifies.

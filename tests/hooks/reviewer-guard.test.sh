@@ -46,7 +46,8 @@ fi
 expect deny "a namespaced reviewer is denied git commit"       'git commit -m x'         "$REVIEWER"
 expect deny "a bare reviewer type is denied git commit"        'git commit -m x'         ruff-reviewer
 expect none "code-analysis (retired) gets no decision"         'git -C /repo push'       code-analysis
-expect none "another plugin's reviewer gets no decision"      'git commit -m x'         spec-review:spec-reviewer
+expect deny "another plugin's reviewer is bound too"        'git commit -m x'         spec-review:spec-reviewer
+expect none "another plugin's non-reviewer gets no decision"  'git commit -m x'         other:implementer
 expect deny "native-reviewer is denied git commit"            'git commit -m x'         code-review-suite:native-reviewer
 expect deny "trivy-reviewer is denied git reset"        'git reset --hard HEAD'   code-review-suite:trivy-reviewer
 expect deny "a reviewer run as the main agent is bound too"    'git commit -m x'         "$REVIEWER" ''
@@ -172,6 +173,17 @@ for c in "python3 -c'import os'" "perl -Mstrict -e x" 'node --import=data:x f.js
         'deno run https://example.invalid/x.ts' 'node data:text/javascript,x' 'pwsh -l x' 'pwsh script.ps1' \
         "sed 's/a/b/;s/x/y/e' f" "sed '\\%x%e' f" "sed 's/a/b/;s/c/d/w out' f" "sed '/x/Iw out' f"; do
     expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+# Fifth round: sed programs are an allowlist of forms (other delimiters, e, w, r and blocks fail closed), deno and bun
+# subcommands are an allowlist, and a URL or package specifier operand is denied in any case.
+for c in "sed 'sxaxbxe' f" "sed '1{e x'\$'\\n''}' f" "sed 'y/a/b/' f" "sed 'r /etc/passwd' f" "sed '1r x' f" \
+        'sed -f prog.sed f' "sed -n -e p -e 's/a/b/e' f" "sed --expression='s/a/b/w x' f" 'deno fmt' 'bun upgrade' \
+        'deno run NPM:cowsay' 'deno run jsr:@x/y' 'node HTTPS://x/y.js' 'bunx cowsay' 'pnpx cowsay'; do
+    expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+for c in "sed -n '/start/,/end/p' f" "sed '\$d' f" "sed -n '1!p' f" "sed -ne 's/a/b/p' f g" "sed -e 1d -e 2d f" \
+        "sed 's/a\\/b/c/g' f" "sed -E 's/(x|y)/z/2' f" 'sed q f' 'deno test x_test.ts' 'bun ./x.ts'; do
+    expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
 done
 for c in "python3 -c 'import tomllib'" 'python3 --version' 'node --version' 'bash script.sh' 'python3 -m json.tool f' \
         'which python3' 'command -v python3' "echo '\$(git log)'" 'bash -euo pipefail script.sh' 'bash -x s.sh' \

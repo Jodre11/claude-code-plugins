@@ -46,7 +46,8 @@ unconditionally, and the orchestrator only posts the sealed bundle the Workflow 
 plugin-shipped `PreToolUse(Agent)` hook (`hooks/reviewer-dispatch-observe.sh`) logs any
 main-session reviewer dispatch in observe mode, making the single-path guarantee measurable.
 A plugin-shipped `PreToolUse(Bash)` hook (`hooks/reviewer-guard.sh`, which needs `jq`) denies
-mutating git to the suite's `*-reviewer` agents. Every temp file a review writes goes under
+mutating git, and commands that would hide it, to every `*-reviewer` agent, whichever plugin
+ships it. Every temp file a review writes goes under
 `/tmp/claude-<session-id>/`, which the hosts take from the session ID Claude Code substitutes
 into their text.
 

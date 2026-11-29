@@ -9,9 +9,12 @@ docker, pypi. See agents/housekeeper-reviewer.md.
 """
 import argparse
 import gzip
+import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -86,6 +89,69 @@ def github_request(url, token):
     return req
 
 
+# --- Docker request guard ---------------------------------------------------
+# A Dockerfile in the reviewed change names the registry host, and the registry
+# names its token endpoint and any redirect, so all three are untrusted. Every
+# Docker request goes only over https to a host whose name resolves solely to
+# public addresses. Residual risk: the name is resolved here and again by urllib
+# when it connects, so a DNS answer that changes in between (rebinding) can
+# still reach an internal address.
+
+def resolve_host(host):
+    """Return the addresses host resolves to, or [] when it does not resolve."""
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return []
+    return [info[4][0] for info in infos]
+
+
+def _is_public_address(text):
+    try:
+        ip = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+def public_hostname(host, resolve=resolve_host):
+    """True when host (a hostname, optionally with :port) is a DNS name, not an
+    IP literal or localhost, and every address it resolves to is public."""
+    name = urllib.parse.urlsplit("//" + (host or "")).hostname or ""
+    name = name.rstrip(".")
+    if not name or name == "localhost" or name.endswith(".localhost"):
+        return False
+    try:
+        ipaddress.ip_address(name.split("%", 1)[0])
+        return False  # an IP literal: the name is the address, so nothing vouches for it
+    except ValueError:
+        pass
+    addresses = resolve(name)
+    return bool(addresses) and all(_is_public_address(a) for a in addresses)
+
+
+def https_public_url(url, resolve=resolve_host):
+    """True when url is https and its host passes public_hostname."""
+    parts = urllib.parse.urlsplit(url or "")
+    return parts.scheme == "https" and public_hostname(parts.netloc.rpartition("@")[2], resolve)
+
+
+class DockerRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a registry redirect only to an https URL on a public host."""
+
+    def __init__(self, resolve=resolve_host):
+        super().__init__()
+        self._resolve = resolve
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not https_public_url(newurl, self._resolve):
+            # A real fp: on Python 3.9, close() on an HTTPError without one raises KeyError.
+            raise urllib.error.HTTPError(newurl, code, "redirect refused", {}, io.BytesIO(b""))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 # --- changed-lines parsing (for T3 target modulation) ----------------------
 
 def parse_changed_lines(text):
@@ -130,12 +196,18 @@ class Registry:
     then emits no finding — honouring the no-untrustworthy-answer rule).
     """
 
-    def __init__(self, fixtures_dir=None, github_token=None, urlopen=None):
+    def __init__(self, fixtures_dir=None, github_token=None, urlopen=None,
+                 resolve=None, docker_urlopen=None):
         self.fixtures_dir = fixtures_dir
         # A token string, or a callable that returns one (or None), called once on
         # the first request that needs it.
         self._github_token = github_token
         self._urlopen = urllib.request.urlopen if urlopen is None else urlopen
+        # Docker requests go through an opener that refuses unsafe redirects;
+        # resolve and docker_urlopen are seams for tests.
+        self._resolve = resolve_host if resolve is None else resolve
+        self._docker_opener = urllib.request.build_opener(DockerRedirectHandler(self._resolve))
+        self._docker_urlopen = self._docker_opener.open if docker_urlopen is None else docker_urlopen
         # Set once an unauthenticated GitHub request hits the rate limit; later
         # requests then go straight to the token path.
         self._github_limited = False
@@ -314,6 +386,8 @@ class Registry:
                     return (json.load(fh) or {}).get("tags")
             except (OSError, ValueError):
                 return None
+        if not public_hostname(host, self._resolve):
+            return None  # an IP literal, localhost, or a name for an internal address
         url = "https://%s/v2/%s/tags/list" % (host, repo)
         doc = self._docker_get(url, token=None)
         if doc is not None:
@@ -329,14 +403,16 @@ class Registry:
         (caller then runs the token dance) or any other error."""
         headers = {"User-Agent": "code-review-suite-housekeeper",
                    "Accept": "application/json"}
-        if token:
-            headers["Authorization"] = "Bearer " + token
         req = urllib.request.Request(url, headers=headers)
+        if token:
+            # Unredirected, so a redirect never carries the token to another host.
+            req.add_unredirected_header("Authorization", "Bearer " + token)
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with self._docker_urlopen(req, timeout=10) as resp:
                 return json.load(resp)
-        except urllib.error.HTTPError:
-            return None  # 401 (need token) or 404 (no such repo) -> None
+        except urllib.error.HTTPError as e:
+            e.close()
+            return None  # 401 (need token), 404 (no such repo) or a refused redirect -> None
         except (urllib.error.URLError, ValueError, TimeoutError, OSError):
             return None
 
@@ -348,16 +424,17 @@ class Registry:
             headers={"User-Agent": "code-review-suite-housekeeper"})
         challenge = None
         try:
-            urllib.request.urlopen(probe, timeout=10)
+            self._docker_urlopen(probe, timeout=10)
         except urllib.error.HTTPError as e:
-            challenge = e.headers.get("WWW-Authenticate")
+            challenge = e.headers.get("WWW-Authenticate") if e.headers is not None else None
+            e.close()
         except (urllib.error.URLError, TimeoutError, OSError):
             return None
         if not challenge or not challenge.lower().startswith("bearer"):
             return None
         realm, params = _docker_parse_challenge(challenge)
-        if not realm:
-            return None
+        if not realm or not https_public_url(realm, self._resolve):
+            return None  # the registry chose the realm: only https to a public host
         token_url = realm + ("&" if "?" in realm else "?") + urllib.parse.urlencode(params)
         doc = self._docker_get(token_url, token=None)
         if not doc:

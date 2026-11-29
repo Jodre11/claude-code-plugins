@@ -2053,5 +2053,101 @@ class GitHubTokenTest(unittest.TestCase):
         self.assertNotIn("sentinel-t0k", json.dumps(out))
 
 
+class DockerSsrfTest(unittest.TestCase):
+    """A Dockerfile names the registry, and the registry names its token realm and
+    redirects; none may send the engine to an internal address."""
+
+    PUBLIC = {"registry-1.docker.io": ["44.205.64.79"], "auth.docker.io": ["3.94.224.37"],
+              "ghcr.io": ["140.82.121.34"], "internal.example": ["10.1.2.3"],
+              "meta.example": ["169.254.169.254"], "mixed.example": ["44.205.64.79", "127.0.0.1"],
+              "v6local.example": ["fe80::1%en0"], "mapped.example": ["::ffff:10.0.0.1"]}
+
+    def setUp(self):
+        self.m = load_engine()
+
+    def resolve(self, host):
+        return self.PUBLIC.get(host, [])
+
+    def _registry(self, responses):
+        """responses: per request, a dict (200 body) or (status, headers). calls records each URL."""
+        calls = []
+
+        def docker_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            r = responses.pop(0)
+            if isinstance(r, tuple):
+                raise urllib.error.HTTPError(req.full_url, r[0], "x", r[1], io.BytesIO(b""))
+            return io.BytesIO(json.dumps(r).encode())
+        return self.m.Registry(resolve=self.resolve, docker_urlopen=docker_urlopen), calls
+
+    def test_public_hostname(self):
+        ok = lambda h: self.m.public_hostname(h, self.resolve)  # noqa: E731
+        self.assertTrue(ok("registry-1.docker.io"))
+        self.assertTrue(ok("ghcr.io:443"))
+        for host in ("10.0.0.5", "10.0.0.5:5000", "[::1]:5000", "169.254.169.254", "localhost",
+                     "localhost:5000", "x.localhost", "internal.example", "meta.example",
+                     "mixed.example", "v6local.example", "mapped.example", "unresolvable.example", ""):
+            self.assertFalse(ok(host), host)
+
+    def test_private_ip_from_host_makes_no_request(self):
+        for ref in ("10.0.0.5:5000/team/app", "169.254.169.254/latest/meta-data", "internal.example/app"):
+            reg, calls = self._registry([])
+            self.assertIsNone(reg.docker_tags(ref), ref)
+            self.assertEqual(calls, [], ref)
+
+    def test_localhost_from_host_makes_no_request(self):
+        reg, calls = self._registry([])
+        self.assertIsNone(reg.docker_tags("localhost:5000/app"))
+        self.assertEqual(calls, [])
+
+    def _challenge(self, realm):
+        return (401, {"WWW-Authenticate": 'Bearer realm="%s",service="s",scope="x"' % realm})
+
+    def test_http_realm_is_not_fetched(self):
+        reg, calls = self._registry([self._challenge("x"), self._challenge("http://auth.docker.io/token")])
+        self.assertIsNone(reg.docker_tags("node"))
+        self.assertEqual(len(calls), 2)  # the tag list and the probe; never the realm
+        self.assertTrue(all(c.startswith("https://registry-1.docker.io/") for c in calls), calls)
+
+    def test_realm_on_a_private_address_is_not_fetched(self):
+        for realm in ("https://meta.example/token", "https://10.0.0.1/token", "https://localhost/token"):
+            reg, calls = self._registry([self._challenge("x"), self._challenge(realm)])
+            self.assertIsNone(reg.docker_tags("node"), realm)
+            self.assertEqual(len(calls), 2, realm)
+
+    def test_public_realm_is_fetched_and_token_used(self):
+        reg, calls = self._registry([self._challenge("x"), self._challenge("https://auth.docker.io/token"),
+                                     {"token": "t"}, {"tags": ["20.11.1"]}])
+        self.assertEqual(reg.docker_tags("node"), ["20.11.1"])
+        self.assertTrue(calls[2].startswith("https://auth.docker.io/token?"), calls)
+
+    def test_redirect_to_a_private_or_http_host_is_refused(self):
+        handler = self.m.DockerRedirectHandler(self.resolve)
+        req = urllib.request.Request("https://registry-1.docker.io/v2/library/node/tags/list")
+        for target in ("https://internal.example/x", "https://10.0.0.1/x", "http://registry-1.docker.io/x",
+                       "https://localhost/x"):
+            with self.assertRaises(urllib.error.HTTPError, msg=target) as cm:
+                handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, target)
+            cm.exception.close()
+        new = handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://ghcr.io/x")
+        self.assertEqual(new.full_url, "https://ghcr.io/x")
+
+    def test_default_docker_opener_uses_the_guarded_handler(self):
+        reg = self.m.Registry(resolve=self.resolve)
+        self.assertTrue(any(isinstance(h, self.m.DockerRedirectHandler) for h in reg._docker_opener.handlers))
+        self.assertFalse(any(type(h) is urllib.request.HTTPRedirectHandler for h in reg._docker_opener.handlers))
+
+    def test_token_is_not_forwarded_on_redirect(self):
+        seen = []
+
+        def docker_urlopen(req, timeout=None):
+            seen.append(req)
+            return io.BytesIO(b"{}")
+        reg = self.m.Registry(resolve=self.resolve, docker_urlopen=docker_urlopen)
+        reg._docker_get("https://registry-1.docker.io/v2/library/node/tags/list", token="t0k")
+        self.assertEqual(seen[0].unredirected_hdrs.get("Authorization"), "Bearer t0k")
+        self.assertNotIn("Authorization", seen[0].headers)
+
+
 if __name__ == "__main__":
     unittest.main()

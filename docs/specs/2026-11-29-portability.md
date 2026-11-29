@@ -152,7 +152,8 @@ A throwaway plugin with one skill and one command whose bodies print `${CLAUDE_S
     one plain command per Bash call, with no `;`, `&&`, `|`, `$(…)` or `cd`. Each agent keeps its current command
     line, and `/review-doctor` prints rules pinned to its fixed prefix. A rule's trailing `*` also accepts extra
     flags; the doctor's notes say so. `bin/` wrappers that take only file paths, so that `*` can only match paths,
-    are deferred to #165 (owner's decision, 2026-11-29).
+    are deferred to #165 (owner's decision, 2026-11-29). #165 closed it without wrappers: every analyser
+    honours `--`, so each agent puts `--` before its paths and the doctor's rules end in `-- *`.
   - The session temp dir `/tmp/claude-<sid>/` is outside the workspace, so reading and writing it prompts, and the
     session ID changes every run. `/review-doctor` prints Read and Edit rules for it, in both the `/tmp` and
     `/private/tmp` forms.
@@ -161,6 +162,8 @@ A throwaway plugin with one skill and one command whose bodies print `${CLAUDE_S
   - The doctor prints no rule for `/review-gh-pr`'s `git -C <repo> fetch origin <base>`: git parses options after
     the remote, so any rule that matched it would also admit `--upload-pack=<cmd>`. PR reviews ask for it once,
     beside the `gh api` posts that ask by design. It allows only the exact `git fetch` that `/pre-review` runs.
+    #165 moved the PR base fetch into `review-worktree fetch-base`, which checks the branch name, so it no longer
+    asks.
 
 ## Acceptance
 

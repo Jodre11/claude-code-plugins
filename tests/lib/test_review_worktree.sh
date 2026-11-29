@@ -190,6 +190,48 @@ test_review_worktree_add_rejects_option_branch() {
     rm -rf "$root" "$work" "$origin"
 }
 
+test_review_worktree_fetch_base() {
+    local helper work origin sha rc marker root
+    helper="$(_rw_cr_dir)/bin/review-worktree"
+    root=$(mktemp -d)
+    marker="$root/ran"
+    read -r work origin sha < <(_rw_make_fixture)
+
+    rc=0
+    "$helper" fetch-base "$work" main "$sha" >/dev/null 2>&1 || rc=$?
+    assert_equals "0" "$rc" "review-worktree fetch-base: known base exits 0"
+
+    rc=0
+    "$helper" fetch-base "$work" main "0000000000000000000000000000000000000000" >/dev/null 2>&1 || rc=$?
+    assert_equals "1" "$rc" "review-worktree fetch-base: unknown base SHA exits 1"
+
+    rc=0
+    "$helper" fetch-base "$work" "--upload-pack=touch $marker;git-upload-pack" "$sha" >/dev/null 2>&1 || rc=$?
+    assert_equals "1" "$rc" "review-worktree fetch-base: an option-shaped branch exits 1"
+    if [[ -e "$marker" ]]; then
+        fail "review-worktree fetch-base: an option-shaped branch runs nothing" "marker created"
+    else
+        pass "review-worktree fetch-base: an option-shaped branch runs nothing"
+    fi
+
+    rc=0
+    "$helper" fetch-base "$work" main "$sha" extra >/dev/null 2>&1 || rc=$?
+    assert_equals "1" "$rc" "review-worktree fetch-base: an extra argument exits 1"
+    rm -rf "$root" "$work" "$origin"
+}
+
+test_review_worktree_base_fetch_uses_helper() {
+    local cr f missing=() bare=()
+    cr=$(_rw_cr_dir)
+    for f in includes/review-pipeline.md skills/review-gh-pr/SKILL.md commands/pre-review.md; do
+        grep -qF 'review-worktree fetch-base "$REPO_DIR" "$BASE_REF" "$EXPECTED_BASE_SHA"' "$cr/$f" \
+            || missing+=("$f")
+        grep -qF 'fetch origin "$BASE_REF"' "$cr/$f" && bare+=("$f")
+    done
+    assert_equals "" "${missing[*]}" "base fetch goes through review-worktree fetch-base in all three consumers"
+    assert_equals "" "${bare[*]}" "no consumer runs git fetch origin \$BASE_REF itself"
+}
+
 test_review_worktree_add_prunes_stale() {
     local helper
     helper="$(_rw_cr_dir)/bin/review-worktree"

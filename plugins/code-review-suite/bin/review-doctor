@@ -176,22 +176,22 @@ rules=(
     'Bash(command -v housekeeper-freshness)'
     'Bash(housekeeper-freshness --root . --changed-files-from *)'
     'Bash(ruff --version)'
-    'Bash(ruff check --no-cache --output-format=json *)'
+    'Bash(ruff check --no-cache --output-format=json -- *)'
     'Bash(trivy --version)'
-    'Bash(trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 *)'
+    'Bash(trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 -- *)'
     'Bash(command -v eslint)'
     'Bash(command -v biome)'
 )
 for bin in ${js_bins[@]+"${js_bins[@]}"}; do
     rules+=("Bash($bin --version)")
     case "$(basename "$bin")" in
-        eslint) rules+=("Bash($bin --format=json --no-warn-ignored *)") ;;
-        biome)  rules+=("Bash($bin check --reporter=json --files-ignore-unknown=true *)") ;;
+        eslint) rules+=("Bash($bin --format=json --no-warn-ignored -- *)") ;;
+        biome)  rules+=("Bash($bin check --reporter=json --files-ignore-unknown=true -- *)") ;;
     esac
 done
 rules+=(
     'Bash(jb --version)'
-    'Bash(jb inspectcode * --stdout --format=Xml --severity=WARNING)'
+    'Bash(jb inspectcode --stdout --format=Xml --severity=WARNING -- *)'
     'Bash(gh pr view *)'
     'Bash(gh pr checks *)'
     'Read(//tmp/claude-*/**)'
@@ -230,18 +230,16 @@ echo "- ESLint and Biome run by absolute path. A project-local binary needs its 
 echo "  /review-doctor from that repo to have it printed."
 echo "- ESLint runs the repo's config file and jb evaluates its MSBuild files, both of which are"
 echo "  code; the suite skips both on fork PRs."
-echo "- The * in each rule also accepts extra flags after the fixed ones; Claude Code cannot"
-echo "  restrict an argument list further."
-echo "- /review-gh-pr still asks for three kinds of call. Its git -C <worktree> commands ask"
-echo "  because a rule that matched them would match any git command. Its git fetch origin <base>"
-echo "  asks because a rule that matched it would also allow --upload-pack, which runs a command."
-echo "  Its gh api calls (reading comments, posting the review) ask because posting is outward-facing."
+echo "- Each analyser rule ends in -- *, so the * can only add file paths: every tool reads what"
+echo "  follows -- as a path, never as a flag. The suite's own helpers check their arguments."
+echo "- /review-gh-pr still asks for two kinds of call. Its git -C <worktree> commands ask"
+echo "  because a rule that matched them would match any git command. Its gh api calls (reading"
+echo "  comments, posting the review) ask because posting is outward-facing."
 echo "- The /tmp rules cover every claude-* directory, as the session ID changes each run. The"
 echo "  Edit rules name only the files the suite writes there. The suite creates its own 0700 and"
 echo "  refuses one another user owns; on a shared machine, leave the /tmp rules out and approve"
 echo "  each prompt instead."
-echo "- No rule is printed for nbqa (the notebook fallback for Ruff older than 0.6): it runs the"
-echo "  tool as python -m ruff from the repo, so a ruff.py in the repo would run. It asks instead;"
-echo "  upgrading Ruff removes the need for it."
+echo "- Ruff older than 0.6 cannot read notebooks; the suite then reviews only the .py files and"
+echo "  says so. Upgrade Ruff to have notebooks reviewed."
 echo "- If /pre-review is missing, the suite did not load: start claude with --debug and look for"
 echo "  dependency-unsatisfied (reply-fit must be enabled in a settings source the session loads)."

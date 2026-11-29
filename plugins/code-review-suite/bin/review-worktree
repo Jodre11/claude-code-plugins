@@ -14,6 +14,10 @@
 #       temp dir (/tmp/claude-<session-id>/); a passed [tempRoot] is created
 #       with mode 0700 and refused when it is a symlink or another user owns
 #       it, because /tmp is shared.
+#   fetch-base <repoDir> <baseBranch> <expectedBaseSha>
+#       Fetch <baseBranch> from origin into <repoDir>'s object store and assert
+#       <expectedBaseSha> is then a known commit. Touches no working tree or
+#       local branch. Exits non-zero on any failure.
 #   remove <worktreePath>
 #       Idempotent teardown. Exit 0 whether or not the path exists.
 #
@@ -102,6 +106,27 @@ _prune_stale() {
     git -C "$repo_dir" worktree prune 2>/dev/null || true
 }
 
+# A fork author names the head branch; git would read a leading '-' (--upload-pack=...) as an option.
+_check_branch() {
+    [[ "$1" != -* ]] && git check-ref-format --branch "$1" >/dev/null 2>&1 \
+        || _die "not a valid branch name: $1"
+}
+
+cmd_fetch_base() {
+    local repo_dir="${1:-}" branch="${2:-}" expected_sha="${3:-}"
+    [[ -n "$repo_dir" && -n "$branch" && -n "$expected_sha" && $# -eq 3 ]] \
+        || _die "fetch-base requires <repoDir> <baseBranch> <expectedBaseSha>"
+    [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]] \
+        || _die "expected base SHA is not a 40-hex string: $expected_sha"
+    git -C "$repo_dir" rev-parse --show-toplevel >/dev/null 2>&1 \
+        || _die "not a git repo: $repo_dir"
+    _check_branch "$branch"
+    git -C "$repo_dir" fetch --quiet -- origin "$branch" \
+        || _die "fetch failed for origin/$branch"
+    git -C "$repo_dir" cat-file -e "${expected_sha}^{commit}" 2>/dev/null \
+        || _die "base $expected_sha is not a known commit after fetching origin/$branch"
+}
+
 cmd_add() {
     local repo_dir="${1:-}" branch="${2:-}" expected_sha="${3:-}" temp_root="${4:-}"
     [[ -n "$repo_dir" && -n "$branch" && -n "$expected_sha" ]] \
@@ -118,9 +143,7 @@ cmd_add() {
 
     _prune_stale "$repo_dir"
 
-    # A fork author names the head branch; git would read a leading '-' (--upload-pack=...) as an option.
-    [[ "$branch" != -* ]] && git check-ref-format --branch "$branch" >/dev/null 2>&1 \
-        || _die "not a valid branch name: $branch"
+    _check_branch "$branch"
 
     # Fetch the exact head by branch; '--' ends option parsing before the remote.
     git -C "$repo_dir" fetch --quiet -- origin "$branch" \
@@ -186,8 +209,9 @@ main() {
     shift || true
     case "$sub" in
         add) cmd_add "$@" ;;
+        fetch-base) cmd_fetch_base "$@" ;;
         remove) cmd_remove "$@" ;;
-        *) _die "unknown subcommand: ${sub:-<none>} (expected add|remove)" ;;
+        *) _die "unknown subcommand: ${sub:-<none>} (expected add|fetch-base|remove)" ;;
     esac
 }
 

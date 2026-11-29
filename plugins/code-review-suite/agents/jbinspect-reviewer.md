@@ -58,8 +58,10 @@ The temp-dir contract (`includes/static-analysis-context.md` §4) is satisfied b
 InspectCode writes its report to stdout when invoked with `--stdout`, so **no temp file is needed** — stream the XML directly and parse it inline. For each affected solution:
 
 ```
-jb inspectcode <solution.sln> --stdout --format=Xml --severity=WARNING
+jb inspectcode --stdout --format=Xml --severity=WARNING -- <solution.sln>
 ```
+
+The `--` ends jb's options, so what follows is the solution path. Keep the options first and the `--` directly before the path.
 
 With `--stdout`, the report XML goes to stdout and the tool's build/progress logging goes to stderr, so stdout is clean XML you can parse inline. Never invent or fall back to a bare `/tmp/` path.
 

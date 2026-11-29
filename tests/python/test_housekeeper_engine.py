@@ -51,6 +51,24 @@ class ChassisTest(unittest.TestCase):
                 capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(out.stdout), [])
 
+    def test_repeated_option_is_refused(self):
+        # The granted rule pins the leading --root .; a second --root must not override it.
+        with tempfile.TemporaryDirectory() as d:
+            files = pathlib.Path(d) / "files.txt"
+            lines = pathlib.Path(d) / "lines.txt"
+            files.write_text("")
+            lines.write_text("Changed lines:\n")
+            out = subprocess.run(
+                [sys.executable, str(ENGINE),
+                 "--root", d,
+                 "--changed-files-from", str(files),
+                 "--changed-lines-from", str(lines),
+                 "--root", "/"],
+                capture_output=True, text=True)
+            self.assertEqual(out.returncode, 2)
+            self.assertIn("--root given more than once", out.stderr)
+            self.assertEqual(out.stdout, "")
+
 
 class VersionCoreTest(unittest.TestCase):
     def setUp(self):

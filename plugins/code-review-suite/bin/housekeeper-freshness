@@ -1713,15 +1713,29 @@ def collect_findings(root, changed_files, changed_lines, registry):
 
 # --- CLI --------------------------------------------------------------------
 
+class _Once(argparse.Action):
+    """Store an option's value, refusing a second occurrence.
+
+    The permission rule users grant pins the leading --root . and lets the rest vary; without
+    this, a later --root would silently override the pinned one.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, "_seen_" + self.dest, False):
+            parser.error("%s given more than once" % option_string)
+        setattr(namespace, "_seen_" + self.dest, True)
+        setattr(namespace, self.dest, values)
+
+
 def main(argv=None):
     if sys.version_info < MIN_PYTHON:
         sys.stderr.write("housekeeper-freshness: python3 >= %d.%d required\n" % MIN_PYTHON)
         return EXIT_PYTHON_TOO_OLD
-    parser = argparse.ArgumentParser(prog="housekeeper-freshness")
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--changed-files-from", required=True)
-    parser.add_argument("--changed-lines-from", required=True)
-    parser.add_argument("--registry-fixtures",
+    parser = argparse.ArgumentParser(prog="housekeeper-freshness", allow_abbrev=False)
+    parser.add_argument("--root", required=True, action=_Once)
+    parser.add_argument("--changed-files-from", required=True, action=_Once)
+    parser.add_argument("--changed-lines-from", required=True, action=_Once)
+    parser.add_argument("--registry-fixtures", action=_Once,
                         default=os.environ.get("HOUSEKEEPER_REGISTRY_FIXTURES"))
     args = parser.parse_args(argv)
 

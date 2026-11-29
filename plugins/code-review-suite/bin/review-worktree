@@ -118,8 +118,12 @@ cmd_add() {
 
     _prune_stale "$repo_dir"
 
-    # Fetch the exact head by branch.
-    git -C "$repo_dir" fetch --quiet origin "$branch" \
+    # A fork author names the head branch; git would read a leading '-' (--upload-pack=...) as an option.
+    [[ "$branch" != -* ]] && git check-ref-format --branch "$branch" >/dev/null 2>&1 \
+        || _die "not a valid branch name: $branch"
+
+    # Fetch the exact head by branch; '--' ends option parsing before the remote.
+    git -C "$repo_dir" fetch --quiet -- origin "$branch" \
         || _die "fetch failed for origin/$branch"
 
     # Verify the fetched ref matches the expected SHA.

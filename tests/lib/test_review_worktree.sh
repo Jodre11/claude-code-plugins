@@ -169,6 +169,27 @@ test_review_worktree_add_sha_mismatch_halts() {
     rm -rf "$root" "$work" "$origin"
 }
 
+# A fork author names the head branch; without the guard, git fetch reads this one as an option and
+# runs the command, which against a local origin creates the marker.
+test_review_worktree_add_rejects_option_branch() {
+    local helper root work origin sha marker rc
+    helper="$(_rw_cr_dir)/bin/review-worktree"
+    root=$(mktemp -d)
+    marker="$root/ran"
+    read -r work origin sha < <(_rw_make_fixture)
+
+    rc=0
+    CLAUDE_TEMP_DIR="$root" "$helper" add "$work" "--upload-pack=touch $marker;git-upload-pack" "$sha" \
+        >/dev/null 2>&1 || rc=$?
+    assert_equals "1" "$rc" "review-worktree add: an option-shaped branch exits 1"
+    if [[ -e "$marker" ]]; then
+        fail "review-worktree add: an option-shaped branch runs nothing" "marker created"
+    else
+        pass "review-worktree add: an option-shaped branch runs nothing"
+    fi
+    rm -rf "$root" "$work" "$origin"
+}
+
 test_review_worktree_add_prunes_stale() {
     local helper
     helper="$(_rw_cr_dir)/bin/review-worktree"

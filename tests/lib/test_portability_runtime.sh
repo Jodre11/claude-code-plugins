@@ -70,8 +70,8 @@ _pr_dlw_sha() {
     out=$(mktemp -d)
     payload="$out/payload.json"
     printf '%s' '{"bodyText":"x"}' > "$payload"
-    DURABLE_LOG_PLUGIN_ROOT="$1" "$(_pr_cr_dir)/bin/durable-log-write" --repo-slug o-r --ident pr-1 \
-        --sha 0123456789ab --payload "$payload" --ts 2026-11-29T00:00:00Z --out-dir "$out" >/dev/null
+    DURABLE_LOG_OUT_DIR="$out" DURABLE_LOG_PLUGIN_ROOT="$1" "$(_pr_cr_dir)/bin/durable-log-write" \
+        --repo-slug o-r --ident pr-1 --sha 0123456789ab --payload "$payload" --ts 2026-11-29T00:00:00Z >/dev/null
     jq -r 'select(.type == "meta") | .plugin_sha' "$out/o-r/pr-1-0123456789ab.jsonl"
     rm -rf "$out"
 }
@@ -117,4 +117,16 @@ test_owner_repo_slug_is_pr_mode_only() {
         "the owner/repo slug is derived only in pr mode"
     assert_matches 'In `local` mode, skip the slug' "$pipeline" \
         "local mode skips the slug, so a repo without a GitHub origin reviews"
+}
+
+# Claude Code asks before every `git -C`, so the pipeline runs git bare while the repo is the cwd.
+test_git_runs_bare_in_the_current_repo() {
+    local pipeline
+    pipeline=$(cat "$(_pr_cr_dir)/includes/review-pipeline.md")
+    assert_matches 'While `\$REPO_IS_CWD` is `true`, run every `git` command bare' "$pipeline" \
+        "git runs bare while the reviewed repo is the current directory"
+    assert_not_matches 'the `-C "\$REPO_DIR"` is mandatory' "$pipeline" \
+        "the pipeline no longer mandates -C unconditionally"
+    assert_matches 'set `\$REPO_IS_CWD = false` and `\$WORKTREE_OWNED = true`' "$pipeline" \
+        "moving to the owned worktree switches git to -C"
 }

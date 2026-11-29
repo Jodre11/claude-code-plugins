@@ -105,6 +105,11 @@ sets them, then ignores them.
   marker-bearing comments are addressed even though they are posted under your login; add
   `--include-self` to address every comment and review body you posted.
   Usage: `/address-pr-comments <pr-number-or-url> [--include-self]`
+- **review-doctor** — Read-only setup check: Claude Code version, `git`, `gh` and its sign-in,
+  `jq`, `python3`, the optional engines, a `skillOverrides` entry that would stop the native
+  reviewer, and the session temp dir. It then prints the `permissions.allow` rules a review
+  needs, as JSON to paste into a settings file; it never edits one. Run it from the repo you
+  review, so a project-local ESLint or Biome gets its own rule. Usage: `/review-doctor`
 
 ## Known Limitations
 
@@ -137,7 +142,35 @@ sets them, then ignores them.
 - `trivy` (`brew install trivy`) — optional, only needed for IaC security analysis. First run on a clean machine fetches the policy DB (~10s slower); subsequent runs are fast.
 - `python3` ≥3.9 (macOS ships 3.9) — required for the `housekeeper-reviewer` dependency-freshness engine (`bin/housekeeper-freshness`). Checking `pyproject.toml` dependencies needs 3.11+ (`tomllib`); on an older Python the review says which `pyproject.toml` files it did not check. Stdlib only; no pip packages. Live runs need outbound HTTPS to npm, PyPI, container registries, and the GitHub API.
 - GitHub token (optional) — the engine looks up each Action's latest release on the GitHub API, which allows 60 unauthenticated requests an hour per IP address. Once that limit is hit it uses `GH_TOKEN` or `GITHUB_TOKEN` when set, otherwise `gh auth token` when `gh` is signed in, and then only for repositories GitHub reports as public, so a workflow in a fork PR cannot make the review reveal a private repository you can read. The token goes only to `api.github.com`, is not forwarded on a redirect, and is never printed.
-- **Background subagent dispatch:** When the housekeeper runs as a dispatched background subagent (the normal mode in `review-gh-pr`), the host machine must pre-authorise the `housekeeper-freshness` command in `permissions.allow` (pattern: `Bash(housekeeper-freshness:*)`). Without this, the subagent auto-denies the engine call. The same pattern applies to `ruff`, `trivy`, `eslint`, and `jb` — all static-analysis engine binaries require host-side permission for background dispatch.
+- **Permission rules:** the specialists run in the background, where a command no rule allows is denied rather than asked, so the engines, the plugin's helpers and the session temp dir (`/tmp/claude-<session-id>/`, outside your project) need `permissions.allow` rules. Run `/review-doctor` and paste the rules it prints. Each agent runs one plain command per Bash call so that these rules can match; a batched command could not be checked against them.
+
+## Configuration
+
+The suite reads `.claude/code-review.toml` in the reviewed repo, then `~/.claude/code-review.toml`; the
+first file that sets a key wins, so an explicit `false` in the repo overrides a `true` in your home
+file. A missing or malformed file sets nothing. These files are the plugin's own: Claude Code's
+`--setting-sources` flag does not exclude them.
+
+```toml
+[orchestration]
+full_log = false       # true: write the full unfiltered record to ~/.claude/code-review-suite/logs/
+analysis_only = false  # true: run /review-gh-pr to the end but print the report instead of posting
+```
+
+- `full_log` — the durable log is a tuning record for the suite's maintainers. Default `false`.
+- `analysis_only` — lets a review run against a closed or merged PR, since nothing is posted. Default `false`.
+- Retired keys: `orchestration.review_mode`, `orchestration.panel_size` and the other keys of the
+  retired review engine are ignored; the review prints a note naming any it finds.
+
+### Troubleshooting
+
+- **`/pre-review`, `/review-gh-pr` and `/review-doctor` are missing:** the suite did not load. Start
+  `claude --debug`, then look in the log it names for `dependency-unsatisfied`: `reply-fit` must be
+  enabled in a settings source the session loads (see Prerequisites).
+- **A review stops for approval:** run `/review-doctor` and add the rules it prints. `/review-gh-pr`
+  still asks for its `git -C <worktree>` commands, its base fetch and its `gh api` calls, by design.
+  A rule that matched `git -C *` would match any git command, one that matched the fetch would also
+  allow `--upload-pack`, which runs a command, and posting is outward-facing.
 
 ## Installation
 

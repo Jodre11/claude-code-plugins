@@ -57,6 +57,17 @@ test_render_includes_expected_consumers_present() {
         "agents/native-reviewer.md includes/rule-sources.md"
         "includes/review-pipeline.md includes/rule-sources.md"
     )
+    # Every agent that runs Bash, and the pipeline, must carry the plain-commands block, or a
+    # batched command stops the review on a machine whose rules cover each command alone.
+    pairs+=(
+        "includes/review-pipeline.md includes/plain-commands.md"
+        "agents/native-reviewer.md includes/plain-commands.md"
+        "agents/eslint-reviewer.md includes/plain-commands.md"
+        "agents/ruff-reviewer.md includes/plain-commands.md"
+        "agents/trivy-reviewer.md includes/plain-commands.md"
+        "agents/jbinspect-reviewer.md includes/plain-commands.md"
+        "agents/housekeeper-reviewer.md includes/plain-commands.md"
+    )
     local pair
     for pair in "${pairs[@]}"; do
         file="${pair%% *}"

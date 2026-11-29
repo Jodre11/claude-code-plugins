@@ -8,10 +8,13 @@
 # Usage:
 #   durable-log-write --repo-slug <owner-name> --ident <pr-N|branch-slug> \
 #       --sha <12-hex> --payload <path> \
-#       [--tokens <path>] [--ts <iso8601>] [--out-dir <dir>] [--plugin-sha <sha>]
+#       [--tokens <path>] [--ts <iso8601>] [--plugin-sha <sha>]
 #
 # The plugin version is worked out from this script's own location (see
-# _plugin_sha); --plugin-sha overrides it and exists for tests.
+# _plugin_sha); --plugin-sha overrides it and exists for tests. The output root
+# can be moved only through DURABLE_LOG_OUT_DIR (tests), never a flag: the
+# suggested permission rule is `Bash(durable-log-write *)`, and an env prefix
+# does not match it, so only the default root is ever written without a prompt.
 #
 # Writes (idempotent, latest-wins per sha):
 #   <out-dir>/<repo-slug>/<ident>-<sha>.md    provenance header + bodyText verbatim
@@ -65,15 +68,19 @@ while [[ $# -gt 0 ]]; do
         --payload)    payload="${2:-}"; shift 2 ;;
         --tokens)     tokens="${2:-}"; shift 2 ;;
         --ts)         ts="${2:-}"; shift 2 ;;
-        --out-dir)    out_dir="${2:-}"; shift 2 ;;
         *)            _die "unknown arg: $1" ;;
     esac
 done
 
 [[ -n "$repo_slug" && -n "$ident" && -n "$sha" && -n "$payload" ]] \
     || _die "requires --repo-slug --ident --sha --payload"
+# The three become path components; keep them plain names so a write never leaves the log root.
+for name in "$repo_slug" "$ident"; do
+    [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || _die "not a plain name: $name"
+done
+[[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || _die "--sha is not a hex commit id: $sha"
 [[ -n "$plugin_sha" ]] || plugin_sha="$(_plugin_sha "${DURABLE_LOG_PLUGIN_ROOT:-}")"
-[[ -n "$out_dir" ]] || out_dir="$HOME/.claude/code-review-suite/logs"
+out_dir="${DURABLE_LOG_OUT_DIR:-$HOME/.claude/code-review-suite/logs}"
 [[ -n "$ts" ]] || ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Validate-or-die: payload must exist, parse as JSON, and carry bodyText.

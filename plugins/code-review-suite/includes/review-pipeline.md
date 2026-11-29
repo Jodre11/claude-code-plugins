@@ -45,10 +45,15 @@ Validate `$REPO_DIR`: it must be an absolute path and `git -C "$REPO_DIR" rev-pa
 --show-toplevel` must succeed. If a `Repo dir:` line was supplied but fails this check,
 report "Invalid repo dir: $REPO_DIR" and stop. Reject any value containing `..`.
 
-Derive the GitHub slug ONCE: `$OWNER_REPO` = the `owner/repo` parsed from
+`$REVIEW_MODE` is set by the command that carries this pipeline: `local` for
+`/pre-review`, `pr` for `/review-gh-pr`.
+
+In `pr` mode, derive the GitHub slug ONCE: `$OWNER_REPO` = the `owner/repo` parsed from
 `git -C "$REPO_DIR" remote get-url origin` (strip any trailing `.git`). Validate it
 matches `^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`; if it does not, report "Could not derive
-owner/repo from $REPO_DIR origin" and stop.
+owner/repo from $REPO_DIR origin" and stop. In `local` mode, skip the slug: no `gh`
+command runs, so a repository whose origin is not on GitHub, or that has no remote at
+all, reviews normally.
 
 **Apply these two rules to EVERY command in every phase below — they are not repeated at
 each call site:**

@@ -100,3 +100,21 @@ test_dlw_plugin_sha_unknown_in_unrelated_repo() {
         "durable-log-write: a git repo that only contains the plugin is not the plugin's version"
     rm -rf "$work"
 }
+
+test_hosts_set_review_mode() {
+    local cr
+    cr=$(_pr_cr_dir)
+    assert_matches 'Set `\$REVIEW_MODE = local`' "$(cat "$cr/commands/pre-review.md")" \
+        "pre-review sets REVIEW_MODE to local"
+    assert_matches 'set `\$REVIEW_MODE = pr`' "$(cat "$cr/skills/review-gh-pr/SKILL.md")" \
+        "review-gh-pr sets REVIEW_MODE to pr"
+}
+
+test_owner_repo_slug_is_pr_mode_only() {
+    local pipeline
+    pipeline=$(cat "$(_pr_cr_dir)/includes/review-pipeline.md")
+    assert_matches 'In `pr` mode, derive the GitHub slug ONCE' "$pipeline" \
+        "the owner/repo slug is derived only in pr mode"
+    assert_matches 'In `local` mode, skip the slug' "$pipeline" \
+        "local mode skips the slug, so a repo without a GitHub origin reviews"
+}

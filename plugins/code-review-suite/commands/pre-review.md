@@ -7,6 +7,8 @@ allowed-tools: Workflow(code-review-suite:review-core)
 
 Before analysing, run `git fetch` and check whether the current branch is behind its remote tracking branch. If local is behind remote, warn me and ask whether to proceed — reviewing stale code may be wasted effort.
 
+Set `$REVIEW_MODE = local`.
+
 <!-- Inlined, not referenced: agents reliably skip a file-path reference, rationalising that
 they "know" what the file contains, and then dispatch only the specialists they deem relevant.
 Inlined content is in context the moment the skill loads. The generated region below is
@@ -45,10 +47,15 @@ Validate `$REPO_DIR`: it must be an absolute path and `git -C "$REPO_DIR" rev-pa
 --show-toplevel` must succeed. If a `Repo dir:` line was supplied but fails this check,
 report "Invalid repo dir: $REPO_DIR" and stop. Reject any value containing `..`.
 
-Derive the GitHub slug ONCE: `$OWNER_REPO` = the `owner/repo` parsed from
+`$REVIEW_MODE` is set by the command that carries this pipeline: `local` for
+`/pre-review`, `pr` for `/review-gh-pr`.
+
+In `pr` mode, derive the GitHub slug ONCE: `$OWNER_REPO` = the `owner/repo` parsed from
 `git -C "$REPO_DIR" remote get-url origin` (strip any trailing `.git`). Validate it
 matches `^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`; if it does not, report "Could not derive
-owner/repo from $REPO_DIR origin" and stop.
+owner/repo from $REPO_DIR origin" and stop. In `local` mode, skip the slug: no `gh`
+command runs, so a repository whose origin is not on GitHub, or that has no remote at
+all, reviews normally.
 
 **Apply these two rules to EVERY command in every phase below — they are not repeated at
 each call site:**
@@ -682,7 +689,8 @@ in the repo-level file wins over a `true` in the user-level file. If the resolve
 
 When `true` **and** the bundle carries a `log` payload (`bundle.log`):
 
-1. Resolve identity (all host-context): `<repo-slug>` = reviewed repo `owner/name` with `/`→`-`;
+1. Resolve identity (all host-context): `<repo-slug>` = reviewed repo `owner/name` with `/`→`-`,
+   or the basename of `$REPO_DIR` when its origin is missing or not a GitHub `owner/name`;
    `<ident>` = the slugified current branch (`git rev-parse --abbrev-ref HEAD`, `/`→`-`); `<sha>`
    = the first 12 characters of `$HEAD_SHA` (`$HEAD_SHA` is the validated 40-char sha — truncate
    it here, e.g. `${HEAD_SHA:0:12}`). The same resolved `<repo-slug>`, `<ident>`, and 12-char

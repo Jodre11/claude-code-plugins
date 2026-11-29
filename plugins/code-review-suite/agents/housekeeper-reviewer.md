@@ -23,7 +23,7 @@ Severity is uniform `Suggestion` ("staleness is a smell, not a defect"). Every f
 
 ## Tool resolution
 
-Run `python3 --version`. If absent, emit `Skipped — python3 not available on PATH.` and stop. Then confirm TOML parsing is available (PyPI manifests need it): run `python3 -c "import tomllib"`. If it exits non-zero, emit `Skipped — python3 ≥3.11 required (PyPI TOML parsing).` and stop. The engine ships in the plugin's `bin/` directory (on PATH as `housekeeper-freshness`); if `command -v housekeeper-freshness` is empty, emit `Skipped — housekeeper-freshness not available on PATH.` and stop.
+Run `python3 --version`. If absent, emit `Skipped — python3 not available on PATH.` and stop. If it reports a version below 3.9, emit `Skipped — python3 ≥3.9 required.` and stop. Python 3.9 and 3.10 are fine: the engine checks everything but `pyproject.toml` dependencies there, and says so itself in a `note` tuple (see Output). The engine ships in the plugin's `bin/` directory (on PATH as `housekeeper-freshness`); if `command -v housekeeper-freshness` is empty, emit `Skipped — housekeeper-freshness not available on PATH.` and stop.
 
 ## Tool invocation
 
@@ -68,10 +68,12 @@ The engine is the sole source of truth for "what is stale" — it fetches live r
 
 ## Failure handling
 
-If any Bash call in the invocation sequence is **denied** (permission denied, hook rejection) or the engine exits non-zero:
+If the engine exits with code `3`, its Python is older than 3.9: emit `Skipped — python3 ≥3.9 required.` and stop.
+
+If any Bash call in the invocation sequence is **denied** (permission denied, hook rejection) or the engine exits with any other non-zero code:
 
 - Emit a **distinct** terminal status: `FAILED — housekeeper-freshness could not be invoked (<reason>).` where `<reason>` is the specific error (e.g. `Bash permission denied`, `hook rejection: compound command`, `engine exit code 1`).
-- Do NOT emit `Skipped — …` for a denied/failed invocation. The `Skipped` prefix is reserved exclusively for legitimate tool-absence scenarios: `python3 not available on PATH`, `python3 ≥3.11 required`, or `housekeeper-freshness not available on PATH`.
+- Do NOT emit `Skipped — …` for a denied/failed invocation. The `Skipped` prefix is reserved exclusively for legitimate tool-absence scenarios: `python3 not available on PATH`, `python3 ≥3.9 required`, or `housekeeper-freshness not available on PATH`.
 - Do NOT substitute a manual dependency analysis from trained knowledge under any circumstance. If the engine cannot run, the only permitted output is the FAILED status line. Fabricating dependency information violates the "engine is the sole source of truth" contract and produces misleading findings that cannot be verified.
 - Stop immediately after emitting the FAILED line. Do not attempt retries, alternative approaches, or partial results.
 
@@ -83,9 +85,17 @@ For each tuple, emit one finding:
 - **File:** `<file>:<line>` from the tuple.
 - **Confidence:** `100`.
 - **Severity:** `Suggestion`.
-- **Rule:** `housekeeper/<source>` where `<source>` is the tuple's `source` (`github-actions`, `runner`, `npm`, `nuget`, `docker`, or `pypi`).
+- **Rule:** `housekeeper/<source>` where `<source>` is the tuple's `source` (`github-actions`, `runner`, `npm`, `nuget`, `docker`, or `pypi`; `note` tuples are covered below).
 - **Description:** `<item> is at <current>; latest GA is <latest_ga>.` If `licence_current` and `licence_latest` differ and both are non-null, append ` Licence changes <licence_current> → <licence_latest>.` If the tuple's `health` is non-null, append ` Marked <health.state> in the registry: <health.detail>.`
 - **Suggested fix:** `Upgrade <item> to <target>.` For `github-actions` SHA-pins, add `Preserve the SHA pin: update both the pinned commit and the # <target> comment.` Never suggest unpinning. **When the finding is pure-health** (`health` is non-null and `target` equals `current`), the Suggested fix is instead `Review: <item> is current but marked <health.state>.` (no upgrade target exists).
+
+A tuple whose `source` is `note` is not a stale dependency but something the engine could not check; it has no `item`, `current` or `target`. Emit it as a finding with:
+- **File:** `<file>:0`.
+- **Confidence:** `100`.
+- **Severity:** `Suggestion`.
+- **Rule:** `housekeeper/note`.
+- **Description:** the tuple's `note`, verbatim (e.g. `pyproject.toml dependencies not checked (Python 3.11+ needed)`).
+- **Suggested fix:** `Run the review with Python 3.11 or later to check these dependencies.`
 
 If the engine emits `[]`, emit the canonical zero-state and stop:
 

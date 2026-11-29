@@ -6,9 +6,9 @@
 # word whose command name is git, so a prefix, wrapper, pipeline stage or path (/usr/bin/git) does not hide it.
 # It also denies what would hide or redirect git: a -c or --config-env key that is not display-only, --git-dir,
 # --work-tree and --namespace, an environment assignment outside a short allowlist (locale, terminal, colour, a cat
-# pager), env -S, eval, a shell's -c or -s, an interpreter's inline program, a shell or interpreter reading its program
-# from stdin, an awk or sed program that runs commands, a live command substitution inside quotes, and the write forms
-# of config, branch, tag, symbolic-ref and hash-object.
+# pager), env -S, eval, a shell or interpreter option outside a short allowlist (so -c, -e and the like), a shell or
+# interpreter reading its program from stdin, an awk or sed program that runs a command or writes a file, a live
+# command substitution inside quotes, and the write forms of config, branch, tag, symbolic-ref and hash-object.
 # It is a tripwire, not a sandbox: a program file a reviewer writes and then runs is beyond any word-level check.
 # The payload carries agent_type inside a subagent and also in a main session started with --agent, so a reviewer
 # run as the main agent is bound too; an ordinary main session has no agent_type and is untouched.
@@ -92,11 +92,24 @@ _inline_ok() {
     [[ "$1" == "import tomllib" ]]
 }
 
-# _sed_runs <word>: 0 if a sed program word holds the e command or the s///e flag, which run text as a command.
+# _sed_runs <program>: 0 if a sed program runs text as a command (the e command, the s///e flag) or writes a file
+# (w and W, as a command or an s flag). The s delimiter may be any character but a letter, digit, blank or
+# backslash; its flags are what follows the last delimiter, so a program with several commands errs towards denial.
 _sed_runs() {
-    local cmd_re='(^|[;{}[:space:]])[0-9$,]*e([[:space:];}]|$)'
-    local flag_re='[/|#,:@!][gpIiMm0-9w]*e[gpIiMm0-9]*([;}[:space:]]|$)'
-    [[ "$1" =~ $cmd_re || "$1" =~ $flag_re ]]
+    local cmd_re='(^|[/;{}[:space:]0-9$!,])[eWw]([[:space:];}]|$)'
+    local s_re='(^|[;{}[:space:]0-9$!,/])s([^[:alnum:][:space:]\\])'
+    local delim flags
+    if [[ "$1" =~ $cmd_re ]]; then
+        return 0
+    fi
+    if [[ "$1" =~ $s_re ]]; then
+        delim="${BASH_REMATCH[2]}"
+        flags="${1##*"$delim"}"
+        if [[ "$flags" == *[eWw]* ]]; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 # _sub_extra_denied <subcommand>: subcommands a reviewer never needs that run external programs or reach credentials.
@@ -111,16 +124,16 @@ _sub_extra_denied() {
 # The walk keeps this state for each pipeline stage, reset at every | and ;:
 #   at_cmd     the word is in shell command position: first, after an assignment, or after a word that keeps it
 #              (command, builtin, time, noglob, {, !, if, then, do...). Assignments are judged and eval is denied here.
+#              keep_opts names the keeping word whose options follow; keep_skip marks an option's value (exec -a).
 #   decl       export, declare, typeset, readonly or local appeared, so every later NAME=value word is judged.
 #   wrap       env or sudo appeared anywhere (xargs env, nice env too), so its options and assignments come next;
 #              wrap_skip marks the value of an option that takes one. env -S splits a string into a new command.
-#   wpos       the word follows an exec wrapper (xargs, nice, timeout, find -exec...), so it may be a command name.
-#   prog       a shell (sh) or an interpreter (in) appeared; from then on in the stage a shell's -c or -s and an
-#              interpreter's inline program (other than the housekeeper's probe) are denied. prog_need is set while a
-#              shell or interpreter run as a command has had no program operand, so reaching the end of the stage
-#              means it reads its program from stdin. prog_e marks an inline program and prog_skip an option's value.
-#   tool       awk or sed appeared; a program word that runs commands is denied. tool_skip marks an option's value.
-#   lookup     the stage looks a name up (which, type, command -v), so a shell or interpreter name is only data.
+#   prog       a shell (sh) or an interpreter (in) appeared anywhere in the stage and its program file has not:
+#              until it does, only allowlisted options pass, and prog_need denies the stage if it ends first (the
+#              program comes from stdin). prog_e marks the housekeeper's inline probe and prog_skip an option's value.
+#   tool       awk or sed appeared; a program that runs a command or writes a file is denied. tool_skip marks an
+#              option's value.
+#   lookup     the command is which, type, whereis, whence, hash or command -v, so a shell or interpreter name is data.
 #   cfg_value  the previous git global option was -c or --config-env, so this word is its key=value.
 #   sub        a dual-use subcommand (remote, config, branch, tag, symbolic-ref, hash-object) allowed only in its read
 #              forms; sub_skip, sub_list and sub_pos hold its argument state.
@@ -129,11 +142,11 @@ _sub_extra_denied() {
 # shell-level checks skip it until find's -exec starts another command.
 reset_stage() {
     at_cmd=1
-    keep_opts=0
+    keep_opts=""
     decl=0
     wrap=""
     wrap_skip=0
-    wpos=0
+    keep_skip=0
     prog=""
     prog_name=""
     prog_need=0
@@ -156,8 +169,8 @@ end_stage() {
     reset_stage
 }
 ASSIGN_RE='^[A-Za-z_][A-Za-z0-9_]*='
-SHELL_FLAG_RE='^-[A-Za-z]*[cs][A-Za-z]*$'
-INLINE_FLAG_RE='^-[A-Za-z]*[ceEpr]$'
+SHELL_OPT_RE='^-[euxvnl]+$'
+SHELL_OPT_VALUE_RE='^-[euxvnl]*o$'
 GW_ACTIVE=0
 prev_m=""
 reset_stage
@@ -197,7 +210,6 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
         in_git=1
     fi
 
-    cmd_pos=0
     if (( ! in_git )); then
         # env and sudo, wherever they appear: their options, assignments, and then the command they run.
         if [[ -n "$wrap" ]]; then
@@ -218,7 +230,6 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 continue
             fi
             wrap=""
-            cmd_pos=1
         fi
         case "$base" in
             env|sudo|doas)
@@ -227,7 +238,6 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     wrap="env"
                 fi
                 at_cmd=0
-                wpos=0
                 continue ;;
         esac
 
@@ -236,19 +246,24 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 _assignment_ok "$w" || hook_deny "$msg"
                 continue
             fi
-            if (( keep_opts )) && [[ "$w" == -* ]]; then
-                if [[ "$w" == -v || "$w" == -V ]]; then
-                    lookup=1
-                fi
+            if (( keep_skip )); then
+                keep_skip=0
                 continue
             fi
-            keep_opts=0
+            if [[ -n "$keep_opts" && "$w" == -* ]]; then
+                case "$keep_opts:$w" in
+                    command:-v|command:-V) lookup=1 ;;
+                    exec:-a|time:-f|time:-o|time:--format|time:--output) keep_skip=1 ;;
+                esac
+                continue
+            fi
+            keep_opts=""
             case "$base" in
                 eval) hook_deny "$msg" ;;
                 export|declare|typeset|readonly|local)
                     decl=1 ;;
                 command|builtin|exec|time|nohup|noglob|nocorrect)
-                    keep_opts=1
+                    keep_opts="$base"
                     continue ;;
                 '{'|'}'|'!'|if|then|else|elif|do|while|until|fi|done)
                     continue ;;
@@ -256,83 +271,101 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     lookup=1 ;;
             esac
             at_cmd=0
-            cmd_pos=1
         elif (( decl )) && [[ "$w" =~ $ASSIGN_RE ]]; then
             _assignment_ok "$w" || hook_deny "$msg"
             continue
         fi
-        if (( wpos )); then
-            if [[ "$w" == -* || "$w" == '{}' || "$w" =~ ^[0-9.]+[smhd]?$ ]]; then
-                :
-            else
-                wpos=0
-                cmd_pos=1
-            fi
-        fi
-        case "$base" in
-            xargs|nice|timeout|stdbuf|ionice|caffeinate|nohup|watch|exec|command|time|chronic|unbuffer|-exec|\
-            -execdir|-ok|-okdir)
-                wpos=1 ;;
-        esac
-
-        # A shell's -c or -s, or an interpreter's inline program, runs commands this walk cannot see.
+        # A shell or interpreter runs a program this walk cannot see unless the program is a file. Before that file
+        # operand only a short list of options is allowed; the housekeeper's python3 -c probe is the one inline
+        # program, and a program from stdin (no operand, -, /dev/stdin) is denied. Words after the operand are the
+        # program's own arguments.
         if [[ -n "$prog" ]]; then
             if (( prog_skip )); then
                 prog_skip=0
             elif (( prog_e )); then
                 prog_e=0
-                prog_need=0
                 _inline_ok "$w" || hook_deny "$msg"
-            elif [[ "$prog" == sh ]]; then
-                case "$w" in
-                    -|--command*|-[Cc]ommand*) hook_deny "$msg" ;;
-                    -o|+o|-O|+O|--rcfile|--init-file) prog_skip=1 ;;
-                    -*|+*) [[ ! "$w" =~ $SHELL_FLAG_RE ]] || hook_deny "$msg" ;;
-                    *) prog_need=0 ;;
-                esac
+                prog=""
+                prog_need=0
             else
                 case "$w" in
-                    -) hook_deny "$msg" ;;
-                    --version|-V|--help|-h|-m) prog_need=0 ;;
-                    --eval=*|--print=*) hook_deny "$msg" ;;
-                    --eval|--print) prog_e=1 ;;
-                    -W|-X) prog_skip=1 ;;
-                    -I)
-                        case "$prog_name" in
-                            perl|ruby) prog_skip=1 ;;
-                        esac ;;
-                    -v)
-                        case "$prog_name" in
-                            node|nodejs|deno|bun) prog_need=0 ;;
-                        esac ;;
-                    -*) [[ ! "$w" =~ $INLINE_FLAG_RE ]] || prog_e=1 ;;
-                    eval)
-                        if [[ "$prog_name" == deno ]]; then
-                            prog_e=1
-                        fi
-                        prog_need=0 ;;
-                    *) prog_need=0 ;;
+                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty) hook_deny "$msg" ;;
                 esac
+                if [[ "$prog" == sh ]]; then
+                    if [[ "$w" =~ $SHELL_OPT_RE || "$w" == --norc || "$w" == --noprofile || "$w" == --login \
+                        || "$w" == --posix ]]; then
+                        :
+                    elif [[ "$w" =~ $SHELL_OPT_VALUE_RE ]]; then
+                        prog_skip=1
+                    elif [[ "$w" == -* || "$w" == +* ]]; then
+                        hook_deny "$msg"
+                    else
+                        prog=""
+                        prog_need=0
+                    fi
+                else
+                    case "$w" in
+                        --version|-V|--help|-h|-m)
+                            prog=""
+                            prog_need=0 ;;
+                        -c)
+                            prog_e=1 ;;
+                        -B|-I|-u|-E|-s|-S|-q|-O|-OO|-b|-bb|-P)
+                            case "$prog_name" in
+                                python*|pypy*) ;;
+                                *) hook_deny "$msg" ;;
+                            esac ;;
+                        -*)
+                            hook_deny "$msg" ;;
+                        eval)
+                            case "$prog_name" in
+                                deno|bun) hook_deny "$msg" ;;
+                            esac
+                            prog=""
+                            prog_need=0 ;;
+                        *)
+                            prog=""
+                            prog_need=0 ;;
+                    esac
+                fi
             fi
         fi
         if [[ -n "$tool" ]]; then
             if (( tool_skip )); then
                 tool_skip=0
             elif [[ "$tool" == awk ]]; then
+                # awk runs a command through system(), getline or a | redirection; -e and --source carry a program.
+                prog_text=""
                 case "$w" in
                     -F|-v|-f) tool_skip=1 ;;
+                    --source=*) prog_text="${w#--source=}" ;;
+                    -e?*) prog_text="${w#-e}" ;;
                     -*) ;;
-                    *system*|*'|'*) hook_deny "$msg" ;;
+                    *) prog_text="$w" ;;
+                esac
+                case "$prog_text" in
+                    *system*|*getline*|*'|'*) hook_deny "$msg" ;;
                 esac
             else
+                # sed runs a command with e and writes a file with w, W or -i; -e and --expression carry a program.
+                prog_text=""
                 case "$w" in
                     -f|--file) tool_skip=1 ;;
-                    -*) ;;
-                    *)
-                        if _sed_runs "$w"; then
+                    --in-place*) hook_deny "$msg" ;;
+                    --expression=*) prog_text="${w#--expression=}" ;;
+                    --*) ;;
+                    -*)
+                        if [[ "$w" =~ ^-[A-Za-z]*i ]]; then
                             hook_deny "$msg"
+                        fi
+                        if [[ "$w" =~ ^-[A-Za-z]*e(.+)$ ]]; then
+                            prog_text="${BASH_REMATCH[1]}"
                         fi ;;
+                    *) prog_text="$w" ;;
                 esac
+                if [[ -n "$prog_text" ]] && _sed_runs "$prog_text"; then
+                    hook_deny "$msg"
+                fi
             fi
         fi
         if (( ! lookup )); then
@@ -340,11 +373,11 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 bash|sh|zsh|dash|ksh|mksh|yash|ash|fish|tcsh|csh|busybox|pwsh|powershell)
                     prog="sh"
                     prog_name="$base"
-                    prog_need="$cmd_pos" ;;
+                    prog_need=1 ;;
                 python|python[0-9]*|pypy*|node|nodejs|perl|ruby|deno|bun|php|lua|osascript|Rscript|tclsh|wish)
                     prog="in"
                     prog_name="$base"
-                    prog_need="$cmd_pos" ;;
+                    prog_need=1 ;;
                 awk|gawk|nawk|mawk)
                     tool="awk" ;;
                 sed|gsed)

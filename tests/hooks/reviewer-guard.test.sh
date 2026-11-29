@@ -159,8 +159,21 @@ for c in "echo 'git commit -m x' | bash" "bash <<< 'git commit -m x'" 'bash -s <
         'git tag -n v1' "git tag --format='%(refname)' v1"; do
     expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
 done
+# Third round: interpreter and shell options are an allowlist, attached programs included; a shell or interpreter
+# named anywhere without a program file reads stdin (so a bare name passed as data, as in grep python, is denied
+# too); a program operand naming stdin; lookup set only by command -v; and sed and awk programs in option form.
+for c in "python3 -c'import os'" "perl -Mstrict -e x" 'node --import=data:x f.js' 'perl -esystem f' \
+        'echo x | setsid bash' 'echo x | arch -arm64 bash' 'bash /dev/stdin' 'python3 /dev/fd/0' \
+        "exec -a -v bash -c 'x'" "time -o out bash -c 'x'" 'git log | grep python' 'git log | grep -c bash' \
+        "sed -e 's/^/git /e' f" "sed -es/^/x/e f" "sed --expression='1e x' f" "sed 's|^|git |e' f" \
+        'sed -i s/a/b/ f' "sed 's/a/b/w out' f" "sed -n '/x/w out' f" "awk --source='BEGIN{system(1)}'" \
+        "awk -e 'BEGIN{system(1)}'" "awk 'BEGIN{\"x\" | getline}'" 'bash -O extglob -c x' 'python3 -W x -c y'; do
+    expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
 for c in "python3 -c 'import tomllib'" 'python3 --version' 'node --version' 'bash script.sh' 'python3 -m json.tool f' \
-        'which python3' 'command -v python3' 'git log | grep python' 'git log | grep -c bash' "echo '\$(git log)'" \
+        'which python3' 'command -v python3' "echo '\$(git log)'" 'bash -euo pipefail script.sh' 'bash -x s.sh' \
+        'python3 -I script.py' 'python3 -u -m json.tool f' 'python3 script.py -c x' "sed -n 's/a/b/p' f" \
+        "sed -E 's/(a)/\\1/g' f" \
         "grep -n 'git push' README.md" 'grep -n eval src/a.js' 'grep -rn env src' "awk -F'|' '{print \$1}' f" \
         "awk -F '|' '{print \$1}' f" "sed -n '1,5p' f" "sed 's/a/b/g' f" 'NO_COLOR=1 git log' 'LANG=C git log' \
         "find . -name '*.py' -exec ruff check {} +" "git branch --list 'feat*'" 'git tag --contains HEAD' \

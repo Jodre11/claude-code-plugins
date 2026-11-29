@@ -2,10 +2,10 @@
 
 <!-- COMMENT VOICE — this is the canonical source.
 The text between the SOURCE markers below is copied into a generated region in
-agents/comment-editor.md, which runs the wording pass over every finding and the panel
-assessment before review-core renders them. The main session reads this file at run time for
-the prose it writes itself (review-gh-pr Stage 3 replies, Stage 5 comments, trivial-mode
-comments). Edit it here, never a generated copy, then run scripts/render-includes.py.
+agents/comment-editor.md, which runs the wording pass over native's surfaced findings before
+review-core renders them. The main session reads this file at run time for the prose it writes
+itself (review-gh-pr Stage 3 replies and Stage 5 comments). Edit it here, never a generated
+copy, then run scripts/render-includes.py.
 
 Detection prompts must not carry these rules: they shape how a finding reads, never what is
 found. The banned-pattern list is condensed from blader/humanizer

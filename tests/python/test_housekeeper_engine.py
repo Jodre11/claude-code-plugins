@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import ClassVar
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ENGINE = REPO / "plugins/code-review-suite/bin/housekeeper-freshness"
@@ -2057,7 +2058,7 @@ class DockerSsrfTest(unittest.TestCase):
     """A Dockerfile names the registry, and the registry names its token realm and
     redirects; none may send the engine to an internal address."""
 
-    PUBLIC = {"registry-1.docker.io": ["44.205.64.79"], "auth.docker.io": ["3.94.224.37"],
+    PUBLIC: ClassVar[dict] = {"registry-1.docker.io": ["44.205.64.79"], "auth.docker.io": ["3.94.224.37"],
               "ghcr.io": ["140.82.121.34"], "internal.example": ["10.1.2.3"],
               "meta.example": ["169.254.169.254"], "mixed.example": ["44.205.64.79", "127.0.0.1"],
               "v6local.example": ["fe80::1%en0"], "mapped.example": ["::ffff:10.0.0.1"]}
@@ -2081,7 +2082,9 @@ class DockerSsrfTest(unittest.TestCase):
         return self.m.Registry(resolve=self.resolve, docker_urlopen=docker_urlopen), calls
 
     def test_public_hostname(self):
-        ok = lambda h: self.m.public_hostname(h, self.resolve)  # noqa: E731
+        def ok(host):
+            return self.m.public_hostname(host, self.resolve)
+
         self.assertTrue(ok("registry-1.docker.io"))
         self.assertTrue(ok("ghcr.io:443"))
         for host in ("10.0.0.5", "10.0.0.5:5000", "[::1]:5000", "169.254.169.254", "localhost",

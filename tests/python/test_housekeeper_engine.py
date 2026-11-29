@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -1973,42 +1974,77 @@ class GitHubTokenTest(unittest.TestCase):
             req, io.BytesIO(b""), 302, "Found", {}, "https://elsewhere.example/x")
         self.assertNotIn("Authorization", dict(new.header_items()))
 
+    # A 403 with no requests left: GitHub's unauthenticated rate limit.
+    LIMITED = (403, {"X-RateLimit-Remaining": "0"})
+
     def _registry(self, responses, token="t0k"):
+        """responses: a list of dicts (a 200 body) or (status, headers) pairs,
+        served in order. calls records (path, Authorization) per request."""
         calls = []
 
         def urlopen(req, timeout=None):
-            calls.append(dict(req.header_items()).get("Authorization"))
+            calls.append((urllib.parse.urlsplit(req.full_url).path, dict(req.header_items()).get("Authorization")))
             r = responses.pop(0)
-            if isinstance(r, int):
-                raise urllib.error.HTTPError(req.full_url, r, "x", {}, io.BytesIO(b""))
+            if isinstance(r, tuple):
+                raise urllib.error.HTTPError(req.full_url, r[0], "x", r[1], io.BytesIO(b""))
             return io.BytesIO(json.dumps(r).encode())
         return self.m.Registry(github_token=token, urlopen=urlopen), calls
 
-    def test_401_retries_without_token(self):
-        reg, calls = self._registry([401, {"tag_name": "v4.2.1"}])
+    REL = "/repos/actions/checkout/releases/latest"
+    REPO = "/repos/actions/checkout"
+
+    def test_unauthenticated_first_and_token_never_looked_up(self):
+        def resolver():
+            self.fail("no token is needed while the unauthenticated limit holds")
+        reg, calls = self._registry([{"tag_name": "v4.2.1"}], token=resolver)
         self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v4.2.1"})
-        self.assertEqual(calls, ["Bearer t0k", None])
+        self.assertEqual(calls, [(self.REL, None)])
 
-    def test_other_errors_do_not_retry(self):
-        reg, calls = self._registry([403])
+    def test_private_or_missing_repo_is_not_retried_with_token(self):
+        for status in (404, 401, (403, {})):
+            r = status if isinstance(status, tuple) else (status, {})
+            reg, calls = self._registry([r])
+            self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+            self.assertEqual(calls, [(self.REL, None)], status)
+
+    def test_rate_limit_uses_token_for_a_public_repo(self):
+        for limited in (self.LIMITED, (429, {})):
+            reg, calls = self._registry([limited, {"private": False}, {"tag_name": "v4.2.1"}])
+            self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v4.2.1"})
+            self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k"), (self.REL, "Bearer t0k")])
+
+    def test_rate_limit_never_reads_a_private_repo(self):
+        for repo in ({"private": True}, {}, (404, {})):
+            reg, calls = self._registry([self.LIMITED, repo])
+            self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+            self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k")], repo)
+
+    def test_rate_limit_without_token_gives_up(self):
+        reg, calls = self._registry([self.LIMITED], token=None)
         self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
-        self.assertEqual(calls, ["Bearer t0k"])
+        self.assertEqual(calls, [(self.REL, None)])
 
-    def test_token_resolved_once_and_lazily(self):
+    def test_rejected_token_gives_no_finding(self):
+        reg, calls = self._registry([self.LIMITED, (401, {})])
+        self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+        self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k")])
+
+    def test_after_the_limit_the_token_path_is_direct_and_public_is_cached(self):
         n = []
 
         def resolver():
             n.append(1)
             return "t0k"
-        reg, calls = self._registry([{"tag_name": "v1"}, {"tag_name": "v2"}], token=resolver)
-        self.assertEqual(n, [])
-        reg.fetch("github-actions", "a/b", self.URL)
-        reg.fetch("github-actions", "c/d", self.URL)
+        reg, calls = self._registry(
+            [self.LIMITED, {"private": False}, {"tag_name": "v1"}, {"tag_name": "v2"}], token=resolver)
+        self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v1"})
+        self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v2"})
         self.assertEqual(n, [1])
-        self.assertEqual(calls, ["Bearer t0k", "Bearer t0k"])
+        self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k"), (self.REL, "Bearer t0k"),
+                                 (self.REL, "Bearer t0k")])
 
     def test_token_never_in_findings(self):
-        reg, _ = self._registry([{"tag_name": "v4.2.1"}], token="sentinel-t0k")
+        reg, _ = self._registry([self.LIMITED, {"private": False}, {"tag_name": "v4.2.1"}], token="sentinel-t0k")
         out = self.m.collect_github_actions(
             [".github/workflows/ci.yml"],
             {".github/workflows/ci.yml": "      - uses: actions/checkout@v3\n"},

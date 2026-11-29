@@ -60,6 +60,14 @@ def resolve_github_token(env=None, run=None):
     return token or None
 
 
+def _github_rate_limited(status, headers):
+    """True for GitHub's rate-limit answers: 429, or 403 with no requests left."""
+    if status == 429:
+        return True
+    remaining = headers.get("X-RateLimit-Remaining") if headers is not None else None
+    return status == 403 and str(remaining).strip() == "0"
+
+
 def github_request(url, token):
     """A GET Request for url. The token is attached only when url is https on
     api.github.com, and as an unredirected header, so urllib never forwards it
@@ -125,33 +133,61 @@ class Registry:
     def __init__(self, fixtures_dir=None, github_token=None, urlopen=None):
         self.fixtures_dir = fixtures_dir
         # A token string, or a callable that returns one (or None), called once on
-        # the first GitHub request.
+        # the first request that needs it.
         self._github_token = github_token
         self._urlopen = urllib.request.urlopen if urlopen is None else urlopen
+        # Set once an unauthenticated GitHub request hits the rate limit; later
+        # requests then go straight to the token path.
+        self._github_limited = False
+        self._github_public = {}
 
     def _token(self):
         if callable(self._github_token):
             self._github_token = self._github_token()
         return self._github_token
 
+    def _github_try(self, url, token):
+        """One GitHub API GET: (status, parsed JSON or None, headers or None)."""
+        try:
+            with self._urlopen(github_request(url, token), timeout=10) as resp:
+                return 200, json.load(resp), None
+        except urllib.error.HTTPError as e:
+            return e.code, None, e.headers
+        except (urllib.error.URLError, ValueError, TimeoutError, OSError):
+            return 0, None, None
+
+    def _repo_is_public(self, owner_repo, token):
+        """True only when GitHub says owner_repo is not private. Cached per run."""
+        if owner_repo not in self._github_public:
+            status, doc, _ = self._github_try(
+                "https://%s/repos/%s" % (GITHUB_API_HOST, owner_repo), token)
+            self._github_public[owner_repo] = (
+                status == 200 and isinstance(doc, dict) and doc.get("private") is False)
+        return self._github_public[owner_repo]
+
     def _github_get(self, url):
-        """GET a GitHub API url as JSON, with the token when there is one (see
-        github_request for where it may go). A 401, a bad or expired token, is
-        retried once without it. Returns the parsed JSON, or None on any
-        miss/error."""
+        """GET a GitHub API url as JSON, or None on any miss/error.
+
+        The token only raises the rate limit; it never widens what the engine
+        can see. A request goes out unauthenticated first, so a private or
+        missing repository is a 404 and no finding. Only once GitHub's
+        unauthenticated rate limit is hit is the token used, and then only for a
+        repository GitHub reports as public: a fork's workflow could otherwise
+        name a private repository the user can read, and its release tag would
+        reach the posted review. See github_request for where a token may go."""
+        if not self._github_limited:
+            status, doc, headers = self._github_try(url, None)
+            if status == 200:
+                return doc
+            if not _github_rate_limited(status, headers):
+                return None
+            self._github_limited = True
         token = self._token()
-        tokens = [token, None] if token else [None]
-        for token in tokens:
-            try:
-                with self._urlopen(github_request(url, token), timeout=10) as resp:
-                    return json.load(resp)
-            except urllib.error.HTTPError as e:
-                if e.code == 401 and token:
-                    continue
-                return None
-            except (urllib.error.URLError, ValueError, TimeoutError, OSError):
-                return None
-        return None
+        match = re.match(r"^/repos/([^/]+/[^/]+)/", urllib.parse.urlsplit(url).path)
+        if not token or not match or not self._repo_is_public(match.group(1), token):
+            return None
+        status, doc, _ = self._github_try(url, token)
+        return doc if status == 200 else None
 
     def _slug(self, item):
         return item.replace("/", "__")

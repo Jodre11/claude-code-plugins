@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://jodre11.plugins/code-review-suite/finding-schema.json",
+  "$id": "urn:code-review-suite:finding-schema",
   "title": "Code-review finding schema",
   "$defs": {
     "finding": {

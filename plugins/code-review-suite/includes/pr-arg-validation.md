@@ -1,3 +1,13 @@
-## PR Argument Validation
+# PR argument validation
 
-Validate that `$ARGUMENTS` matches `^[0-9]+$` (PR number) or `^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/pull/[0-9]+$` (PR URL). If neither matches, report the error and stop.
+<!-- The canonical source. The text between the SOURCE markers below is copied into a generated
+region in every command or skill that takes a PR argument. Edit it here, never a generated copy,
+then run scripts/render-includes.py; tests/run.sh fails while any copy is stale. It is inlined
+because agents skip a "follow the instructions in <file>" reference, and a plugin installed
+from the marketplace has no includes/ path the model can resolve. -->
+
+<!-- BEGIN SOURCE: copied into BEGIN GENERATED regions; after editing, run scripts/render-includes.py -->
+**PR argument validation.** Validate that `$ARGUMENTS` matches `^[0-9]+$` (PR number) or
+`^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/pull/[0-9]+$` (PR URL). If neither
+matches, report the error and stop.
+<!-- END SOURCE -->

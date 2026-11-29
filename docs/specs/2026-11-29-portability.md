@@ -141,7 +141,22 @@ A throwaway plugin with one skill and one command whose bodies print `${CLAUDE_S
   has its own `node_modules`, so the printed rules cover the `PATH` binaries and say that a project-local binary
   needs a project rule naming it; the exact rule syntax is checked against the Claude Code docs when PR 5 is built.
 - README: a configuration reference for `.claude/code-review.toml` (`orchestration.full_log`,
-  `orchestration.analysis_only`) and the retired keys.
+  `orchestration.analysis_only`) and the retired keys. It says that `~/.claude/code-review.toml` is the plugin's
+  own config, so `--setting-sources` does not exclude it, and it has a "`/pre-review` is missing" entry: run with
+  `--debug` and look for `dependency-unsatisfied` (`/review-doctor` cannot report a suite that did not load).
+- Added after the first acceptance run (see Acceptance): in `--permission-mode default` the review prompted even
+  with every tool rule allowed. The causes, and what PR 5 does about each:
+  - The agents and the pipeline compose compound commands (`…; echo "exit=$?"`, `$(git rev-parse HEAD)`,
+    `cd … &&`, pipes). Claude Code checks each part, so any part no rule covers prompts. The author's own Bash
+    hook normally forces plain commands, which hid this. PR 5 adds a mandate to the pipeline and to every agent:
+    one plain command per Bash call, with no `;`, `&&`, `|`, `$(…)` or `cd`. It also ships `bin/` wrappers for the
+    static tools that take only file paths and print the exit status themselves, so a rule's `*` can only match
+    paths.
+  - The session temp dir `/tmp/claude-<sid>/` is outside the workspace, so reading and writing it prompts, and the
+    session ID changes every run. `/review-doctor` prints Read and Edit rules for it, in both the `/tmp` and
+    `/private/tmp` forms.
+  - `claude --version` and the read of `~/.claude/code-review.toml` prompt. `/review-doctor` prints rules for
+    both.
 
 ## Acceptance
 
@@ -153,6 +168,19 @@ workflow. Pass: the receipt shows native, ruff, eslint and the housekeeper `ok`;
 reviewer guard; every temp file is under `/tmp/claude-<sid>/`. No eval spend: `claude plugin eval` cannot host
 this check (its child has no network, cannot write `/tmp/claude-*`, and allows all Bash). Fork mode and the guard's
 denials are covered by unit tests, not a live fork PR.
+
+The first run (2026-11-29) passed the receipt, `/hooks` and temp-dir checks, and taught three things the run
+itself needs:
+
+- The fixture's `.claude/settings.json` also enables `reply-fit` under `enabledPlugins`. The suite declares it as a
+  dependency, and without the `user` source Claude Code disables the suite with no visible error.
+- Pass `--permission-mode default`. A launcher or settings default of `auto` approves whatever the rules miss, so
+  the run proves nothing about them. In default mode the run must finish with no permission prompt; the first run
+  did not (see PR 5).
+- The fixture needs no remote: `/pre-review` stopped on a repo without a GitHub origin until #163 limited the
+  `owner/repo` lookup to PR mode.
+
+The default-mode run is repeated after PR 5 merges.
 
 ## Tests
 

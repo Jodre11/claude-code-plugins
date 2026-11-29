@@ -44,6 +44,10 @@ test_render_includes_expected_consumers_present() {
         "skills/review-gh-pr/SKILL.md includes/review-pipeline.md"
         "commands/pre-review.md includes/review-pipeline.md"
         "includes/review-pipeline.md includes/ci-status-gate.md"
+        "skills/review-gh-pr/SKILL.md includes/pr-arg-validation.md"
+        "commands/address-pr-comments.md includes/pr-arg-validation.md"
+        "skills/review-gh-pr/SKILL.md includes/gh-jq-pitfalls.md"
+        "commands/address-pr-comments.md includes/gh-jq-pitfalls.md"
     )
     # Every agent that judges or writes about a change, and the orchestrator's pipeline, must
     # carry the rule-sources block, or the reviewer's personal instructions leak into findings.
@@ -215,4 +219,14 @@ test_render_includes_rejects_bad_js_markers() {
     assert_equals "2" "$rc" "a non-markdown embed source exits 2"
     assert_matches "must be markdown" "$out" "a non-markdown embed source is reported"
     rm -rf "$tmp"
+}
+
+# A "follow the instructions in includes/<file>" line points at a file the model may skip and,
+# from a marketplace install, cannot resolve by that path; shared prose is inlined instead.
+test_no_follow_the_file_references() {
+    local hits
+    hits=$(grep -rnE 'Follow the .* (instructions|guidance) in `includes/' \
+        "$REPO_ROOT/plugins/code-review-suite/commands" \
+        "$REPO_ROOT/plugins/code-review-suite/skills" || true)
+    assert_equals "" "$hits" "no command or skill defers to an includes/ file by reference"
 }

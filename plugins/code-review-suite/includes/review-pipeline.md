@@ -609,6 +609,11 @@ treats a mismatch as native not running.
 output that matches `^[0-9]+(\.[0-9]+)+`, or `unknown` when the command fails or prints none.
 It is recorded in the review log only.
 
+**Fork head.** In `local` mode `$FORK_HEAD = false`. In `pr` mode it is the `$FORK_HEAD` the
+host resolved from the PR's `isCrossRepository`, and `true` when the host resolved none. Pass
+it as a JSON boolean. Unless it is `false`, a PR review does not run the eslint and jbinspect
+specialists, whose tools load code from the head tree, and the receipt records each as skipped.
+
 **Retired config keys.** Read the reviewed repo's `.claude/code-review.toml` and the user-level
 `~/.claude/code-review.toml`; treat a missing or malformed file as setting nothing. For each
 file that sets any of `orchestration.review_mode`, `orchestration.panel_size`,
@@ -627,7 +632,7 @@ Workflow({ name: "code-review-suite:review-core", args: {
     base: $BASE, headSha: $HEAD_SHA, emptyTreeMode: $EMPTY_TREE_MODE,
     pathScope: $PATH_SCOPE, repoDir: $REPO_DIR,
     changedLinesBlock: $CHANGED_LINES_BLOCK,
-    nativeTarget: $NATIVE_TARGET, cliVersion: $CLI_VERSION
+    nativeTarget: $NATIVE_TARGET, cliVersion: $CLI_VERSION, forkHead: $FORK_HEAD
 } })
 ```
 

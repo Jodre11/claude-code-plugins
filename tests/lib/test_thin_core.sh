@@ -443,6 +443,55 @@ test_thin_core_receipt_on_pr_body() {
 <!-- code-review-suite -->$' "$body" "receipt: last before the review marker"
 }
 
+# --- Fork PRs ----------------------------------------------------------------------
+
+# Every static specialist triggered; $1 the forkHead value (JSON), or empty to omit the field.
+_tc_fork_args() {
+    local args
+    args=$(_tc_args | jq -c '.flags = {csharp: true, js: true, py: true, iac: true, housekeeping: true}')
+    if [[ -n "${1-}" ]]; then args=$(echo "$args" | jq -c --argjson f "$1" '.forkHead = $f'); fi
+    printf '%s' "$args"
+}
+
+test_thin_core_fork_head_skips_head_code_specialists() {
+    local out body skip
+    out=$(_tc_run "$(_tc_fork_args true)" "$(_tc_native_text '[]')")
+    assert_equals '["housekeeper","native","ruff","trivy"]' \
+        "$(echo "$out" | jq -c '[.dispatches[].label] | sort')" \
+        "fork: eslint and jbinspect not dispatched; ruff, trivy, the housekeeper and native are"
+    body=$(echo "$out" | jq -r '.bundle.bodyText')
+    skip="skipped \(fork PR: the tool would run the PR's code\)"
+    assert_matches "jbinspect: $skip · eslint: $skip · ruff: ok" "$body" "fork: the receipt shows both skips with the reason"
+    assert_equals 'skipped skipped' \
+        "$(echo "$out" | jq -r '[.bundle.log.cogs[] | select(.domain == "eslint" or .domain == "jbinspect")
+            | .output.status] | join(" ")')" "fork: the log records both as skipped, not clean"
+    assert_not_matches 'eslint: ok|jbinspect: ok' "$body" "fork: never reported as clean"
+}
+
+test_thin_core_fork_head_false_runs_all() {
+    local out
+    out=$(_tc_run "$(_tc_fork_args false)" "$(_tc_native_text '[]')")
+    assert_equals '["eslint","housekeeper","jbinspect","native","ruff","trivy"]' \
+        "$(echo "$out" | jq -c '[.dispatches[].label] | sort')" "not a fork (forkHead false): every specialist runs"
+    assert_not_matches 'fork PR' "$(echo "$out" | jq -r '.bundle.bodyText')" "not a fork: no fork skip in the receipt"
+}
+
+# A PR review fails closed: forkHead absent, or anything but the boolean false, counts as a fork.
+test_thin_core_fork_head_fails_closed() {
+    local out f
+    for f in '' '"false"' 'null' '0'; do
+        out=$(_tc_run "$(_tc_fork_args "$f")" "$(_tc_native_text '[]')")
+        assert_equals '["housekeeper","native","ruff","trivy"]' \
+            "$(echo "$out" | jq -c '[.dispatches[].label] | sort')" "fork fails closed (forkHead ${f:-absent})"
+    done
+}
+
+test_thin_core_fork_head_ignored_in_local_mode() {
+    local out
+    out=$(_tc_run "$(_tc_fork_args true | jq -c '.reviewMode = "local"')" "$(_tc_native_text '[]')")
+    assert_equals '6' "$(echo "$out" | jq '.dispatches | length')" "local mode reviews your own tree: nothing skipped"
+}
+
 test_thin_core_receipt_counts_personal_rule_drops() {
     local nat out
     nat='[{"file":"stats.py","line":12,"summary":"No docstring. Fix: add one.","failure_scenario":"Breaks ~/.claude/CLAUDE.md: \"doc comments\".","severity":"nit"},{"file":"stats.py","line":17,"summary":"Off by one. Fix: add 1.","failure_scenario":"f([1,2,3],3) returns []","severity":"important"}]'

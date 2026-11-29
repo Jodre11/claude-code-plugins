@@ -111,9 +111,12 @@ test_review_doctor_changes_nothing() {
     local dir before after
     dir=$(mktemp -d)
     _rd_env "$dir" "2.1.400"
-    before=$(find "$dir" | sort)
+    # Only where the doctor could write: tools it probes keep their own state elsewhere in HOME
+    # (gh writes ~/.local/state/gh/device-id on first run).
+    mkdir -p "$dir/tmp"
+    before=$(find "$dir/repo" "$dir/home/.claude" "$dir/tmp" | sort)
     _rd_run "$dir" >/dev/null
-    after=$(find "$dir" | sort)
+    after=$(find "$dir/repo" "$dir/home/.claude" "$dir/tmp" | sort)
     assert_equals "$before" "$after" "review-doctor: writes nothing"
     rm -rf "$dir"
 }

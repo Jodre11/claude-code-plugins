@@ -83,6 +83,10 @@ const EDITOR_SCHEMA = {
 
 // Static-analysis specialists: tool-derived findings whose severity is the tool's mapping.
 const STATIC = new Set(['jbinspect', 'eslint', 'ruff', 'trivy', 'housekeeper'])
+// The specialists whose tool loads code from the reviewed tree, which a fork PR's head makes
+// untrusted: a PR review dispatches them only when the host sets forkHead to false.
+const FORK_SKIP = new Set(['eslint', 'jbinspect'])
+const FORK_SKIP_REASON = "fork PR: the tool would run the PR's code"
 
 // The rules each static tool may label Critical: a copy of the `## Critical-allow-list:` section
 // in each static agent file, checked against those files by a structural test. A static Critical
@@ -140,7 +144,7 @@ if (resolvedArgs === null || typeof resolvedArgs !== 'object' || typeof resolved
 const {
     agentPrompt, flags, reviewMode,
     base, headSha, emptyTreeMode, pathScope, repoDir,
-    changedLinesBlock, nativeTarget, cliVersion,
+    changedLinesBlock, nativeTarget, cliVersion, forkHead,
 } = resolvedArgs
 const flagsOn = flags && typeof flags === 'object' ? flags : {}
 
@@ -174,21 +178,34 @@ const CONDITIONAL = [
     ['housekeeper', flagsOn.housekeeping],
 ]
 const staticDomains = CONDITIONAL.filter(([, on]) => on === true).map(([d]) => d)
+// A fork PR's head is code from outside the repository. ESLint and Biome resolve their binaries
+// and config from the head tree, and jb inspectcode evaluates its MSBuild files, so on a fork the
+// suite does not run them. Each is recorded as skipped, never as clean; there is no override
+// (to lint a fork you trust, check it out and run /pre-review). A PR review fails closed: only
+// forkHead exactly false runs them. Local mode reviews the user's own tree and never skips.
+const forkSkipped = reviewMode !== 'local' && forkHead !== false
+    ? staticDomains.filter(d => FORK_SKIP.has(d))
+    : []
+const dispatched = staticDomains.filter(d => !forkSkipped.includes(d))
+for (const d of forkSkipped) log(`${d}: not dispatched (${FORK_SKIP_REASON})`)
 const target = checkNativeTarget(nativeTarget, repoDir, headSha, base, emptyTreeMode, pathScope || '')
 if (!target.ok) log(`native: not dispatched (${target.reason})`)
 
 const [nativeText, ...staticOuts] = await parallel([
     () => (target.ok ? dispatchNative() : Promise.resolve(null)),
-    ...staticDomains.map(domain => () => agent(agentPrompt, {
+    ...dispatched.map(domain => () => agent(agentPrompt, {
         label: domain,
         phase: 'dispatch',
         agentType: `code-review-suite:${domain}-reviewer`,
         schema: SPECIALIST_SCHEMA,
     })),
 ])
-const specialists = staticDomains.map((domain, i) => ({
+const specialists = staticDomains.map(domain => ({
     domain,
-    out: staticOuts[i] || { status: 'failed', statusReason: 'subagent returned null', findings: [] },
+    out: forkSkipped.includes(domain)
+        ? { status: 'skipped', statusReason: FORK_SKIP_REASON, findings: [] }
+        : staticOuts[dispatched.indexOf(domain)]
+            || { status: 'failed', statusReason: 'subagent returned null', findings: [] },
 }))
 log(`dispatch: ${specialists.filter(s => s.out.status === 'ok').length}/${specialists.length} static specialists ok`)
 

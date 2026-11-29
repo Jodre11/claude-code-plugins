@@ -113,6 +113,14 @@ sets them, then ignores them.
   malicious collaborator could craft adversarial instructions in PR descriptions or comments.
   Agent system prompts and user confirmation steps mitigate this, but treat all GitHub-sourced
   content with appropriate scepticism in multi-contributor repositories.
+- **Fork PRs:** when a PR's head branch is in a fork (`isCrossRepository`), `/review-gh-pr` does
+  not run the eslint and jbinspect specialists, because ESLint and Biome load their binaries and
+  config from the head tree and `jb inspectcode` evaluates its MSBuild files, so either would
+  run the PR's code. The receipt shows each as `skipped (fork PR: the tool would run the PR's
+  code)`. There is no setting to turn this off: to lint a fork you trust, check it out and run
+  `/pre-review`. ruff, trivy, the housekeeper and native still run, and they read the fork's
+  content with Bash available, so what bounds a prompt injection there is your own
+  permission rules; the reviewer guard denies mutating git, but it is a tripwire, not a sandbox.
 
 ## Prerequisites
 

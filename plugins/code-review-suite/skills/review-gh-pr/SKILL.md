@@ -20,7 +20,7 @@ Follow the PR argument validation instructions in `includes/pr-arg-validation.md
 Run all three commands in parallel — they are independent:
 
 ```bash
-gh pr view "$ARGUMENTS" --json title,body,author,state,baseRefName,headRefName,headRefOid,commits
+gh pr view "$ARGUMENTS" --json title,body,author,state,baseRefName,headRefName,headRefOid,isCrossRepository,commits
 gh api repos/{owner}/{repo}/pulls/{pr}/comments --paginate --jq '.[] | {id, path, body: .body[0:150], in_reply_to_id}'
 gh api graphql -f query='query {
   repository(owner: "{owner}", name: "{repo}") {
@@ -45,6 +45,10 @@ gh api graphql -f query='query {
 }' --jq '.data.repository.pullRequest.reviewThreads.nodes[] | {isResolved, comments: [.comments.nodes[] | {id: .databaseId, author: .author.login, path: .path, body: .body[0:120]}]}'
 ```
 
+The first command's `isCrossRepository` says whether the head branch lives in a fork. Set
+`$FORK_HEAD = false` only when it is exactly `false`; when it is `true`, missing or anything
+else, `$FORK_HEAD = true`. Step 3.5 passes it to review-core, which then does not run the
+specialists whose tools load code from the head tree.
 The second command fetches existing review comments to avoid duplication.
 The third command fetches the resolution status and **up to 100 replies** per review thread via GraphQL. Read author replies on resolved threads carefully — the author may have already addressed the concern. If a thread's inner `comments.pageInfo.hasNextPage` is true, the last replies are truncated — treat such threads conservatively (assume the author may have already replied).
 
@@ -722,6 +726,11 @@ treats a mismatch as native not running.
 output that matches `^[0-9]+(\.[0-9]+)+`, or `unknown` when the command fails or prints none.
 It is recorded in the review log only.
 
+**Fork head.** In `local` mode `$FORK_HEAD = false`. In `pr` mode it is the `$FORK_HEAD` the
+host resolved from the PR's `isCrossRepository`, and `true` when the host resolved none. Pass
+it as a JSON boolean. Unless it is `false`, a PR review does not run the eslint and jbinspect
+specialists, whose tools load code from the head tree, and the receipt records each as skipped.
+
 **Retired config keys.** Read the reviewed repo's `.claude/code-review.toml` and the user-level
 `~/.claude/code-review.toml`; treat a missing or malformed file as setting nothing. For each
 file that sets any of `orchestration.review_mode`, `orchestration.panel_size`,
@@ -740,7 +749,7 @@ Workflow({ name: "code-review-suite:review-core", args: {
     base: $BASE, headSha: $HEAD_SHA, emptyTreeMode: $EMPTY_TREE_MODE,
     pathScope: $PATH_SCOPE, repoDir: $REPO_DIR,
     changedLinesBlock: $CHANGED_LINES_BLOCK,
-    nativeTarget: $NATIVE_TARGET, cliVersion: $CLI_VERSION
+    nativeTarget: $NATIVE_TARGET, cliVersion: $CLI_VERSION, forkHead: $FORK_HEAD
 } })
 ```
 

@@ -70,8 +70,8 @@ _pr_dlw_sha() {
     out=$(mktemp -d)
     payload="$out/payload.json"
     printf '%s' '{"bodyText":"x"}' > "$payload"
-    DURABLE_LOG_PLUGIN_ROOT="$1" "$(_pr_cr_dir)/bin/durable-log-write" --repo-slug o-r --ident pr-1 \
-        --sha 0123456789ab --payload "$payload" --ts 2026-11-29T00:00:00Z --out-dir "$out" >/dev/null
+    DURABLE_LOG_OUT_DIR="$out" DURABLE_LOG_PLUGIN_ROOT="$1" "$(_pr_cr_dir)/bin/durable-log-write" \
+        --repo-slug o-r --ident pr-1 --sha 0123456789ab --payload "$payload" --ts 2026-11-29T00:00:00Z >/dev/null
     jq -r 'select(.type == "meta") | .plugin_sha' "$out/o-r/pr-1-0123456789ab.jsonl"
     rm -rf "$out"
 }

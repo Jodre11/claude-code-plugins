@@ -178,7 +178,8 @@ done
 # subcommands are an allowlist, and a URL or package specifier operand is denied in any case.
 for c in "sed 'sxaxbxe' f" "sed '1{e x'\$'\\n''}' f" "sed 'y/a/b/' f" "sed 'r /etc/passwd' f" "sed '1r x' f" \
         'sed -f prog.sed f' "sed -n -e p -e 's/a/b/e' f" "sed --expression='s/a/b/w x' f" 'deno fmt' 'bun upgrade' \
-        'deno run NPM:cowsay' 'deno run jsr:@x/y' 'node HTTPS://x/y.js' 'bunx cowsay' 'pnpx cowsay'; do
+        'deno run NPM:cowsay' 'deno run jsr:@x/y' 'node HTTPS://x/y.js' 'bunx cowsay' 'pnpx cowsay' \
+        "sed 's/a/b"$'\n'"e x/' f" "sed 'p"$'\r'"' f"; do
     expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
 done
 for c in "sed -n '/start/,/end/p' f" "sed '\$d' f" "sed -n '1!p' f" "sed -ne 's/a/b/p' f g" "sed -e 1d -e 2d f" \

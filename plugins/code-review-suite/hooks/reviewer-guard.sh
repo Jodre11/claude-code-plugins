@@ -99,6 +99,10 @@ SED_CMD="[[:space:]]*(${SED_ADDR}(,${SED_ADDR})?!?)?[[:space:]]*"
 SED_CMD+='([pdq=]|s/([^/\\]|\\.)*/([^/\\]|\\.)*/[gpIi0-9]*)[[:space:]]*'
 SED_SAFE_RE="^${SED_CMD}(;${SED_CMD})*;?[[:space:]]*\$"
 _sed_safe() {
+    # A newline or carriage return separates sed commands inside text the classes below would accept.
+    if [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]; then
+        return 1
+    fi
     [[ "$1" =~ $SED_SAFE_RE ]]
 }
 

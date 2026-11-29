@@ -14,8 +14,8 @@ test_static_tool_isolation_trivy_ignores_tree_config() {
 test_static_tool_isolation_ruff_skips_cache() {
     local agent="$REPO_ROOT/plugins/code-review-suite/agents/ruff-reviewer.md" calls bare
     # A command with arguments, not the bare `ruff check` the prose names.
-    calls=$(grep -oE '`(ruff check|nbqa --addopts=)[^`]*<[^`]*`' "$agent" | wc -l | tr -d ' ')
-    bare=$(grep -oE '`(ruff check|nbqa --addopts=)[^`]*<[^`]*`' "$agent" | grep -vc -- '--no-cache' || true)
-    assert_equals 3 "$calls" "ruff-reviewer has three ruff commands"
+    calls=$(grep -oE '`ruff check [^`]*<[^`]*`' "$agent" | wc -l | tr -d ' ')
+    bare=$(grep -oE '`ruff check [^`]*<[^`]*`' "$agent" | grep -vc -- '--no-cache' || true)
+    assert_equals 2 "$calls" "ruff-reviewer has two ruff commands"
     assert_equals 0 "$bare" "every ruff command carries --no-cache"
 }

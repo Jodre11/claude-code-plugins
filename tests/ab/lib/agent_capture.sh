@@ -103,7 +103,7 @@ agent_capture_parse_trial() {
 
     # 1. Detect the tool-fully-skipped state ('Skipped — ruff not available
     # on PATH.'). The partial-coverage variant ('Notebook files (.ipynb)
-    # skipped — ruff < 0.6.0 and nbqa not available on PATH.') is NOT
+    # skipped — ruff < 0.6.0 cannot read notebooks.') is NOT
     # treated as INCONCLUSIVE — it falls through to the finding parser
     # because .py findings may still be present.
     if grep -qE "$_AC_SKIP" "$stdout"; then
@@ -183,8 +183,7 @@ agent_capture_parse_trial() {
             }
             # Normalise the line value to its leading integer run. Agents
             # sometimes annotate a notebook finding as `1 (cell 1)`; the
-            # line-space value is the leading integer (matches the documented
-            # nbqa remap). A value with no leading digit is left untouched and
+            # line-space value is the leading integer. A value with no leading digit is left untouched and
             # handled by the jq boundary guard downstream (scores as divergent
             # rather than crashing the run). Backlog #5.
             if (eff_line != "" && match(eff_line, /^[0-9]+/) > 0) {

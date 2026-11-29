@@ -87,7 +87,7 @@ sets them, then ignores them.
 | `native-reviewer` | Runs Claude Code's bundled `/code-review` on the pinned range and returns its text unchanged (dispatched by `review-core` only) |
 | `jbinspect-reviewer` | JetBrains InspectCode static analysis for C# (conditional — `.cs` files only) |
 | `eslint-reviewer` | ESLint or Biome static analysis for JS/TS (conditional — `.js`/`.jsx`/`.mjs`/`.cjs`/`.ts`/`.tsx`/`.mts`/`.cts`/`.vue`/`.svelte` files only) |
-| `ruff-reviewer` | Ruff static analysis for Python (conditional — `.py`/`.ipynb` files only; notebooks via Ruff ≥ 0.6.0 or `nbqa` fallback) |
+| `ruff-reviewer` | Ruff static analysis for Python (conditional — `.py`/`.ipynb` files only; notebooks on Ruff ≥ 0.6.0) |
 | `trivy-reviewer` | `trivy config` IaC security analysis (conditional — Terraform / Dockerfile / Kubernetes / Helm / CFN files only) |
 | `housekeeper-reviewer` | Dependency/version freshness + maintenance-health — flags GitHub Actions, workflow runners, npm, NuGet, Docker base images, and PyPI packages behind latest GA or marked deprecated/unlisted/yanked (conditional — workflows + `package.json` + `*.csproj`/`*.props` + `pyproject.toml`/`requirements*.txt` + Dockerfiles; registry-backed deterministic engine) |
 | `comment-editor` | Rewords native's surfaced findings to the comment-voice rules without changing what they say; guarded in code (no tools beyond `Read`; dispatched by `review-core` only) |
@@ -138,7 +138,7 @@ sets them, then ignores them.
 - `gh` (GitHub CLI) — required for PR interactions; graceful fallback for base branch if absent
 - `jb` (JetBrains CLI) — optional, only needed for C# InspectCode analysis
 - `eslint` or `biome` — optional, only needed for JS/TS projects. The reviewer prefers project-local binaries (`<project>/node_modules/.bin/`) over global; install via the project's own `npm install` rather than globally.
-- `ruff` (`brew install ruff`) — optional, only needed for Python projects. For Jupyter notebook support on Ruff < 0.6.0, also install `nbqa` (`pip install nbqa`).
+- `ruff` (`brew install ruff`) — optional, only needed for Python projects. Jupyter notebooks need Ruff 0.6.0 or later; older versions review the `.py` files only.
 - `trivy` (`brew install trivy`) — optional, only needed for IaC security analysis. First run on a clean machine fetches the policy DB (~10s slower); subsequent runs are fast.
 - `python3` ≥3.9 (macOS ships 3.9) — required for the `housekeeper-reviewer` dependency-freshness engine (`bin/housekeeper-freshness`). Checking `pyproject.toml` dependencies needs 3.11+ (`tomllib`); on an older Python the review says which `pyproject.toml` files it did not check. Stdlib only; no pip packages. Live runs need outbound HTTPS to npm, PyPI, container registries, and the GitHub API.
 - GitHub token (optional) — the engine looks up each Action's latest release on the GitHub API, which allows 60 unauthenticated requests an hour per IP address. Once that limit is hit it uses `GH_TOKEN` or `GITHUB_TOKEN` when set, otherwise `gh auth token` when `gh` is signed in, and then only for repositories GitHub reports as public, so a workflow in a fork PR cannot make the review reveal a private repository you can read. The token goes only to `api.github.com`, is not forwarded on a redirect, and is never printed.
@@ -168,9 +168,8 @@ analysis_only = false  # true: run /review-gh-pr to the end but print the report
   `claude --debug`, then look in the log it names for `dependency-unsatisfied`: `reply-fit` must be
   enabled in a settings source the session loads (see Prerequisites).
 - **A review stops for approval:** run `/review-doctor` and add the rules it prints. `/review-gh-pr`
-  still asks for its `git -C <worktree>` commands, its base fetch and its `gh api` calls, by design.
-  A rule that matched `git -C *` would match any git command, one that matched the fetch would also
-  allow `--upload-pack`, which runs a command, and posting is outward-facing.
+  still asks for its `git -C <worktree>` commands and its `gh api` calls, by design. A rule that
+  matched `git -C *` would match any git command, and posting is outward-facing.
 
 ## Installation
 

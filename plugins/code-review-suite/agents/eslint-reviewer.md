@@ -61,8 +61,10 @@ Both tools write their JSON report to stdout (`--format=json` / `--reporter=json
 
 `<bin>` below is the absolute path resolved by the ladder above (e.g. `<project-root>/node_modules/.bin/eslint`), not the bare command name:
 
-- **Biome:** `<bin> check --reporter=json --files-ignore-unknown=true <changed-files-in-project>` — parse the stdout JSON inline. Pass the exact list of changed files; do not let Biome scan the whole tree.
-- **ESLint:** `<bin> --format=json --no-warn-ignored <changed-files-in-project>` — parse the stdout JSON inline.
+- **Biome:** `<bin> check --reporter=json --files-ignore-unknown=true -- <changed-files-in-project>` — parse the stdout JSON inline. Pass the exact list of changed files; do not let Biome scan the whole tree.
+- **ESLint:** `<bin> --format=json --no-warn-ignored -- <changed-files-in-project>` — parse the stdout JSON inline.
+
+The `--` ends the linter's options, so everything after it is a file path. Keep it, directly before the paths.
 
 When several projects resolve in a monorepo, run one invocation per project and parse each result before moving to the next; keep the per-project results distinct (do not merge raw JSON across projects with differing configs).
 

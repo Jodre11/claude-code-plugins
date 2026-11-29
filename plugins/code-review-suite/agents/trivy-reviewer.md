@@ -50,11 +50,14 @@ The temp-dir contract (`includes/static-analysis-context.md` §4) is satisfied b
 
 Trivy writes its report to stdout, so a temp file is optional: you may stream the JSON directly and parse it inline, or redirect to `<resolved-temp-dir>/trivy-config.json` — substituting the literal path you read from the `Use <path> for temporary files.` line (not a `$`-prefixed variable; the shell will not expand one). Never invent or fall back to a bare `/tmp/` path.
 
-Single invocation across all matched files:
+`trivy config` takes one target, so run it once per matched file:
 
 ```
-trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 <list-of-changed-files>
+trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0 -- <changed-file>
 ```
+
+- `--` ends trivy's options, so what follows is the file path. Keep it, directly before the path.
+- Trivy reports a file target by its base name only (`Target: "Dockerfile"`). Use the path you passed as each finding's file.
 
 - `--config=` (an empty value) stops trivy loading a `trivy.yaml` from the reviewed tree. Never drop it: on a PR from a fork that file is the fork author's, and its `output` key sends the report to any path they name, while `config-check` loads their own checks.
 - `--exit-code=0` so the agent doesn't error on findings.

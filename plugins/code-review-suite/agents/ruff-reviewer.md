@@ -1,6 +1,6 @@
 ---
 name: ruff-reviewer
-description: Runs Ruff on Python files in the diff (including notebooks via Ruff ≥ 0.6.0 or nbqa fallback) and reports findings. Standalone or dispatched by the review include.
+description: Runs Ruff on Python files in the diff (including notebooks on Ruff ≥ 0.6.0) and reports findings. Standalone or dispatched by the review include.
 model: haiku
 effort: low
 tools: Read, Grep, Glob, Bash
@@ -38,12 +38,12 @@ Filter the changed file list to entries matching `*.py` or `*.ipynb`. If none ma
 1. Run `ruff --version`. If absent, emit `Skipped — ruff not available on PATH.` and stop.
 2. Parse the version (`ruff X.Y.Z`).
    - If version ≥ `0.6.0`: Ruff handles `.ipynb` natively.
-   - If version `< 0.6.0`: try `nbqa --version`. If `nbqa` is present, use `nbqa ruff <notebook>` for `.ipynb` files; use `ruff` directly for `.py` files. If `nbqa` is also absent, emit a partial-coverage header and only run on `.py` files:
+   - If version `< 0.6.0`: Ruff cannot read notebooks. Run only on the `.py` files and emit a partial-coverage header:
 
      ```
      ## Ruff Findings
 
-     0 findings on .py files. Notebook files (.ipynb) skipped — ruff < 0.6.0 and nbqa not available on PATH.
+     0 findings on .py files. Notebook files (.ipynb) skipped — ruff < 0.6.0 cannot read notebooks.
      ```
 
      …continuing into the per-finding blocks if there are any `.py` findings.
@@ -62,14 +62,10 @@ Ruff writes its JSON report to stdout (build/parse diagnostics, if any, go to st
 
 Every ruff invocation carries `--no-cache`. Never drop it: the reviewed tree's ruff config is honoured for its rules, but on a PR from a fork that config is the fork author's, and its `cache-dir` would make ruff write to any directory they name.
 
-- `.py` files: `ruff check --no-cache --output-format=json <changed-py-files>` — parse the stdout JSON inline.
-- `.ipynb` files (Ruff ≥ 0.6.0): `ruff check --no-cache --output-format=json <changed-ipynb-files>` — parse the stdout JSON inline.
-- `.ipynb` files (`nbqa` fallback): one invocation per notebook because `nbqa` JSON `location.row` values refer to nbqa's internal `.py` extraction, not the source notebook. For each notebook:
-  1. `nbqa --addopts='--no-cache --output-format=json' ruff <notebook>` — parse the stdout JSON inline.
-  2. Parse the `.ipynb` to map cell index + within-cell line back to the notebook's overall line space. Each finding's `location.row` field references the extraction; remap to the `.ipynb` source line.
-  3. Apply `$CHANGED_LINES` filtering against the remapped notebook line numbers.
+The `--` ends ruff's options, so everything after it is a file path. Keep it, directly before the paths.
 
-The `nbqa` line-remap is the most fiddly part of the specialist — keep this procedure verbatim if you reproduce it elsewhere.
+- `.py` files: `ruff check --no-cache --output-format=json -- <changed-py-files>` — parse the stdout JSON inline.
+- `.ipynb` files (Ruff ≥ 0.6.0): `ruff check --no-cache --output-format=json -- <changed-ipynb-files>` — parse the stdout JSON inline.
 
 ## Severity mapping
 

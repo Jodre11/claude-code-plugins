@@ -74,7 +74,7 @@ test_review_doctor_prints_project_local_eslint_rule() {
     printf '#!/bin/sh\n' > "$dir/repo/node_modules/.bin/eslint"
     chmod +x "$dir/repo/node_modules/.bin/eslint"
     out=$(_rd_run "$dir")
-    assert_matches "Bash\\($dir/repo/node_modules/.bin/eslint --format=json --no-warn-ignored \\*\\)" "$out" \
+    assert_matches "Bash\\($dir/repo/node_modules/.bin/eslint --format=json --no-warn-ignored -- \\*\\)" "$out" \
         "review-doctor: a project-local ESLint gets a rule naming its absolute path"
     rm -rf "$dir"
 }
@@ -93,6 +93,42 @@ test_review_doctor_rules_are_valid_json() {
     else
         fail "review-doctor: the printed rules parse as JSON and allow writes only to the files the suite names" "$json"
     fi
+    rm -rf "$dir"
+}
+
+# Each analyser rule ends in `-- *`, so its wildcard admits only paths, and each agent runs exactly
+# that prefix with `--` before its paths: a rule and its agent drifting apart would prompt every run.
+test_review_doctor_analyser_rules_end_options() {
+    local dir out agents="$REPO_ROOT/plugins/code-review-suite/agents" tool agent prefix cmd
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    mkdir -p "$dir/repo/node_modules/.bin"
+    for tool in eslint biome; do
+        printf '#!/bin/sh\n' > "$dir/repo/node_modules/.bin/$tool"
+        chmod +x "$dir/repo/node_modules/.bin/$tool"
+    done
+    out=$(_rd_run "$dir")
+    # agent file | command prefix in the rule | the prefix as the agent writes it, when different
+    while IFS='|' read -r agent prefix cmd; do
+        cmd="${cmd:-$prefix}"
+        if printf '%s\n' "$out" | grep -qF "\"Bash($prefix -- *)\""; then
+            pass "review-doctor: the rule for '$cmd' ends in -- *"
+        else
+            fail "review-doctor: the rule for '$cmd' ends in -- *" "$out"
+        fi
+        if grep -qF -- "$cmd -- <" "$agents/$agent"; then
+            pass "$agent runs '$cmd -- <paths>'"
+        else
+            fail "$agent runs '$cmd -- <paths>'" "not found in $agent"
+        fi
+    done <<LIST
+ruff-reviewer.md|ruff check --no-cache --output-format=json
+trivy-reviewer.md|trivy config --config= --format=json --severity=MEDIUM,HIGH,CRITICAL --exit-code=0
+jbinspect-reviewer.md|jb inspectcode --stdout --format=Xml --severity=WARNING
+eslint-reviewer.md|$dir/repo/node_modules/.bin/eslint --format=json --no-warn-ignored|<bin> --format=json --no-warn-ignored
+eslint-reviewer.md|$dir/repo/node_modules/.bin/biome check --reporter=json --files-ignore-unknown=true|<bin> check --reporter=json --files-ignore-unknown=true
+LIST
+    assert_not_matches '"Bash\([^"]* \* [^"]*\)"' "$out" "review-doctor: no rule has a wildcard before its last word"
     rm -rf "$dir"
 }
 

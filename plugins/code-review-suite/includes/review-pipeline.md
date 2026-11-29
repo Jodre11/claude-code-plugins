@@ -131,15 +131,17 @@ Resolve the mode below, first match wins:
      Validate `$EXPECTED_BASE_SHA` matches `^[0-9a-f]{40}$`; if not, report
      `Phase -0.5 halt: could not resolve PR base SHA` and stop.
    - Fetch the base objects into the shared object store, then pin the base as a SHA.
-     A plain fetch writes only objects, `FETCH_HEAD`, and the remote-tracking ref — it
-     never touches the working tree, `HEAD`, the local branch refs, or any worktree
-     checkout, so it is side-effect-free for everything the review analyses:
+     The helper checks the branch name, fetches it, and confirms `$EXPECTED_BASE_SHA` is
+     then a known commit. A fetch writes only objects, `FETCH_HEAD`, and the
+     remote-tracking ref — it never touches the working tree, `HEAD`, the local branch
+     refs, or any worktree checkout, so it is side-effect-free for everything the review
+     analyses:
 
      ```bash
-     git -C "$REPO_DIR" fetch origin "$BASE_REF"
+     review-worktree fetch-base "$REPO_DIR" "$BASE_REF" "$EXPECTED_BASE_SHA"
      ```
 
-     Then set `$BASE = $EXPECTED_BASE_SHA`, `$EMPTY_TREE_MODE = false` (a live PR base is
+     On a non-zero exit, hard-halt with the helper's stderr message. Then set `$BASE = $EXPECTED_BASE_SHA`, `$EMPTY_TREE_MODE = false` (a live PR base is
      never the empty tree), and `$BASE_PINNED = true` for the rest of the pipeline.
      `$BASE_REF` is used ONLY as the fetch refspec — never fed to `git diff`.
    - Pass `$RESOLVED_TEMP_DIR` (Phase -1) as the 4th argument so the worktree
@@ -370,10 +372,10 @@ currently a bare branch name. Pin it to the origin SHA:
 - Fetch base objects only — never touches the working tree, `HEAD`, or local branch refs:
 
   ```bash
-  git -C "$REPO_DIR" fetch origin "$BASE_REF"
+  review-worktree fetch-base "$REPO_DIR" "$BASE_REF" "$EXPECTED_BASE_SHA"
   ```
 
-  Then set `$BASE = $EXPECTED_BASE_SHA` and `$BASE_PINNED = true`. `$BASE_REF` is the fetch
+  On a non-zero exit, hard-halt with the helper's stderr message. Then set `$BASE = $EXPECTED_BASE_SHA` and `$BASE_PINNED = true`. `$BASE_REF` is the fetch
   refspec only — never fed to `git diff`.
 
 This step runs in the main session (the orchestrator carries no `agent_type`), so the fetch

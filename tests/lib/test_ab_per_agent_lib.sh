@@ -177,6 +177,35 @@ EOF
     rm -rf "$fixture" "$out"
 }
 
+# With a session dir the prompt matches production: the artifacts sit in the session dir, not
+# beside the fixture, and the temp-dir line carries a literal path.
+test_ab_agent_dispatch_user_message_uses_session_dir() {
+    local lib="$REPO_ROOT/tests/ab/lib/agent_dispatch.sh" fixture out session
+    fixture=$(mktemp -d)
+    out=$(mktemp)
+    session="$(mktemp -d)/trial-001-session"
+    printf 'base_sha: ""\nhead_sha: ""\n' > "$fixture/source.yaml"
+    mkdir -p "$fixture/diff"
+    printf 'Changed lines:\n  bad.py: 1\n' > "$fixture/diff/changed-lines.txt"
+
+    (
+        # shellcheck disable=SC1090
+        source "$lib"
+        agent_dispatch_build_user_message "$fixture" "$out" "$session"
+    )
+
+    assert_matches "Changed lines file: $session/changed-lines.txt" "$(cat "$out")" \
+        "A/B agent_dispatch: names the changed-lines file in the session dir"
+    assert_matches "Use $session/ for temporary files\\." "$(cat "$out")" \
+        "A/B agent_dispatch: the temp-dir line carries the literal session path"
+    if [[ -f "$session/changed-lines.txt" ]] && ! grep -qF "$fixture" "$out"; then
+        pass "A/B agent_dispatch: copies the artifact and never names the fixture"
+    else
+        fail "A/B agent_dispatch: copies the artifact and never names the fixture" "$(cat "$out")"
+    fi
+    rm -rf "$fixture" "$out" "$(dirname "$session")"
+}
+
 test_ab_agent_dispatch_user_message_includes_path_scope_when_set() {
     local lib="$REPO_ROOT/tests/ab/lib/agent_dispatch.sh"
     if [[ ! -f "$lib" ]]; then

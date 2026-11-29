@@ -143,6 +143,21 @@ test_dlg_step36_present_both_sites() {
     fi
 }
 
+# The breadcrumb must be armed before the Workflow call: armed after it returns, a turn that ends
+# mid-review skips both the arm and the write, and the gate never fires (#95).
+test_dlg_armed_before_workflow_both_sites() {
+    local cr f arm call bad=()
+    cr=$(_dlg_cr_dir)
+    for f in "skills/review-gh-pr/SKILL.md" "commands/pre-review.md"; do
+        arm=$(grep -nF '**Arm the durable log.**' "$cr/$f" | head -n 1 | cut -d: -f1)
+        call=$(grep -nF 'Workflow({ name: "code-review-suite:review-core"' "$cr/$f" | head -n 1 | cut -d: -f1)
+        if [[ -z "$arm" || -z "$call" || "$arm" -ge "$call" ]]; then
+            bad+=("$f")
+        fi
+    done
+    assert_equals "" "${bad[*]}" "durable-log breadcrumb is armed before the review-core Workflow call in both sites"
+}
+
 test_dlg_writer_invoked_both_sites() {
     local cr missing f
     cr=$(_dlg_cr_dir); missing=()

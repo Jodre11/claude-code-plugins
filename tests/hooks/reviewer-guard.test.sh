@@ -30,9 +30,9 @@ expect() {
     if [[ "$got" == "$1" ]]; then ok "$2"; else bad "$2 (want $1 got $got)"; fi
 }
 
-REVIEWER=code-review-suite:correctness-reviewer
+REVIEWER=code-review-suite:ruff-reviewer
 
-want="READ-ONLY REVIEWER VIOLATION: \"correctness-reviewer\" is a code-review specialist and MUST NOT mutate the"
+want="READ-ONLY REVIEWER VIOLATION: \"ruff-reviewer\" is a code-review specialist and MUST NOT mutate the"
 want+=" repository. Blocked mutating git command. Reviewers report findings only — describe the change in the"
 want+=" finding's 'Suggested fix:' field; never apply it. See the READ-ONLY MANDATE in"
 want+=" includes/static-analysis-context.md."
@@ -44,11 +44,11 @@ else
 fi
 
 expect deny "a namespaced reviewer is denied git commit"       'git commit -m x'         "$REVIEWER"
-expect deny "a bare reviewer type is denied git commit"        'git commit -m x'         correctness-reviewer
+expect deny "a bare reviewer type is denied git commit"        'git commit -m x'         ruff-reviewer
 expect none "code-analysis (retired) gets no decision"         'git -C /repo push'       code-analysis
 expect none "another plugin's reviewer gets no decision"      'git commit -m x'         spec-review:spec-reviewer
 expect deny "native-reviewer is denied git commit"            'git commit -m x'         code-review-suite:native-reviewer
-expect deny "a panel-reviewer seat is denied git reset"        'git reset --hard HEAD'   code-review-suite:panel-reviewer
+expect deny "trivy-reviewer is denied git reset"        'git reset --hard HEAD'   code-review-suite:trivy-reviewer
 expect deny "a reviewer run as the main agent is bound too"    'git commit -m x'         "$REVIEWER" ''
 expect deny "a reviewer is denied inside a pipeline"           'git commit -m x | cat'   "$REVIEWER"
 expect deny "git worktree add is denied"                'git worktree add ../wt'  "$REVIEWER"
@@ -121,6 +121,50 @@ for c in 'git pack-refs --all' 'git commit-graph write' 'git commit-graph verify
         'git rerere status' 'git mktree' 'git mktag' 'git unpack-objects' 'git update-server-info' \
         'git merge-file a b c' 'git prune-packed' 'git index-pack x.pack'; do
     expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+
+# Configuration that runs a command or turns a read into a write: -c and --config-env admit display keys only, and an
+# environment assignment may not point git at another config, editor, pager or diff program.
+for c in 'git -c alias.x=commit x -m y' 'git -calias.x=commit x' 'git -c Alias.X=commit x' \
+        'git --config-env=alias.x=CMD x' 'git -c core.pager=sh log' 'git -c core.hooksPath=/x log' \
+        'git -c diff.external=/x diff' 'git --exec-path=/x log' 'GIT_CONFIG_COUNT=1 git log' \
+        'GIT_EXTERNAL_DIFF=/x git diff' 'GIT_PAGER=sh git log' 'PAGER=sh git log' 'EDITOR=/x git log' \
+        'env -i GIT_DIR=x git log' 'env -u FOO GIT_DIR=x git log' 'export GIT_DIR=x; git log' \
+        "env -S 'git commit -m x'"; do
+    expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+for c in 'git -c core.quotepath=off diff' 'git -c color.ui=never log' 'git -c safe.directory=/repo status' \
+        'GIT_PAGER=cat git log' 'PAGER= git log' 'GIT_TERMINAL_PROMPT=0 git log' 'LC_ALL=C git log'; do
+    expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
+done
+# A nested shell, eval, an interpreter's inline program or a quoted command substitution hides its git from the walk.
+for c in "bash -c 'git commit -m x'" "sh -c 'echo hi'" "bash -lc 'git status'" "bash --norc -c 'x'" \
+        "/bin/zsh -c 'git push'" "xargs sh -c 'git add .'" "find . -exec sh -c 'x' \\;" "eval 'git commit -m x'" \
+        "command eval x" "python3 -c 'import os; os.system(\"git commit -m x\")'" "node -e 'cp.exec(\"git push\")'" \
+        "perl -e 'system q(git push)'" 'echo "$(git commit -m x)"' 'echo "`git push`"'; do
+    expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+for c in "python3 -c 'import tomllib'" 'bash script.sh' "echo '\$(git log)'" "grep -n 'git push' README.md" \
+        "grep -n eval src/a.js"; do
+    expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
+done
+# Dual-use subcommands are allowed in their read forms only.
+for c in 'git config user.name x' 'git config --unset user.name' 'git config set user.name x' 'git config edit' \
+        'git config --global --add a.b c' 'git config -e' 'git branch newb' 'git branch -D main' 'git branch -m a b' \
+        'git branch -u origin/main' 'git branch --set-upstream-to=o/m' 'git tag v1' 'git tag -a v1 -m x' \
+        'git tag -d v1' 'git symbolic-ref HEAD refs/heads/x' 'git symbolic-ref -d HEAD' 'git hash-object -w f' \
+        'git hash-object -t blob -w f' 'git difftool' 'git mergetool' 'git credential fill' 'git send-email x' \
+        'git branch --list | git branch newb' 'git hash-object f | git commit -m x' \
+        'find . -exec git hash-object {} \; -exec git commit -m x \;'; do
+    expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+for c in 'git config --get remote.origin.url' 'git config remote.origin.url' 'git config --list' 'git config -l' \
+        'git config --show-origin --get-all a.b' 'git config get user.name' 'git config --file x.cfg --get a.b' \
+        'git branch' 'git branch -a' 'git branch -vv' 'git branch --list feat/*' 'git branch -r --contains HEAD' \
+        'git branch --format=%(refname) --sort -committerdate' 'git tag' 'git tag -l v*' 'git tag --points-at HEAD' \
+        'git symbolic-ref refs/remotes/origin/HEAD' 'git symbolic-ref --short HEAD' 'git hash-object -t tree /dev/null' \
+        'git hash-object f'; do
+    expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
 done
 
 # The old allow half auto-approved these by first word. This hook must never allow anything, for any caller.

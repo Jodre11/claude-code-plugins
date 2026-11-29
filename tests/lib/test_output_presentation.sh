@@ -286,13 +286,15 @@ test_host_documents_durable_log() {
     cr=$(_op_cr_dir)
     for file in skills/review-gh-pr/SKILL.md commands/pre-review.md; do
         path="$cr/$file"
+        # The writer works out the plugin version itself, so the host must not pass one or resolve it from a
+        # marketplace path.
         if grep -qF 'orchestration.full_log' "$path" \
            && grep -qF '.claude/code-review-suite/logs' "$path" \
-           && grep -qF 'PLUGIN_SHA' "$path"; then
+           && ! grep -qE 'PLUGIN_SHA|plugin-sha|plugin-marketplace-dir' "$path"; then
             pass "host documents durable opt-in log: $file"
         else
             fail "host documents durable opt-in log: $file" \
-                "Step 3.6 must gate on orchestration.full_log (default off), write to ~/.claude/code-review-suite/logs, and resolve PLUGIN_SHA"
+                "Step 3.6 must gate on orchestration.full_log (default off), write to ~/.claude/code-review-suite/logs, and leave the plugin version to durable-log-write"
         fi
     done
     if grep -qiE 'default.*(false|off)|off by default' "$cr/skills/review-gh-pr/SKILL.md"; then

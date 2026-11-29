@@ -7,8 +7,11 @@
 #
 # Usage:
 #   durable-log-write --repo-slug <owner-name> --ident <pr-N|branch-slug> \
-#       --sha <12-hex> --plugin-sha <sha|unknown> --payload <path> \
-#       [--tokens <path>] [--ts <iso8601>] [--out-dir <dir>]
+#       --sha <12-hex> --payload <path> \
+#       [--tokens <path>] [--ts <iso8601>] [--out-dir <dir>] [--plugin-sha <sha>]
+#
+# The plugin version is worked out from this script's own location (see
+# _plugin_sha); --plugin-sha overrides it and exists for tests.
 #
 # Writes (idempotent, latest-wins per sha):
 #   <out-dir>/<repo-slug>/<ident>-<sha>.md    provenance header + bodyText verbatim
@@ -22,6 +25,26 @@ set -euo pipefail
 _die() {
     echo "durable-log-write: $*" >&2
     exit 1
+}
+
+# _plugin_sha [pluginRoot]: the installed plugin's version. The plugin cache keeps each version in a directory named
+# by its 12-hex commit, which is not a git repo of its own; a --plugin-dir dev run is this repo's work-tree. A git
+# repo that merely contains the cache (a ~/.claude kept in git) must not be mistaken for the plugin's, so git is
+# asked only when its top level holds this plugin's manifest.
+_plugin_sha() {
+    local root="${1:-}" top
+    if [[ -z "$root" ]]; then
+        root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)" || { echo unknown; return; }
+    fi
+    if [[ "$(basename "$root")" =~ ^[0-9a-f]{12}$ ]]; then
+        basename "$root"
+        return
+    fi
+    top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || top=""
+    if [[ -n "$top" && -f "$top/plugins/code-review-suite/.claude-plugin/plugin.json" ]]; then
+        git -C "$top" rev-parse --short=12 HEAD 2>/dev/null && return
+    fi
+    echo unknown
 }
 
 repo_slug=""
@@ -49,7 +72,7 @@ done
 
 [[ -n "$repo_slug" && -n "$ident" && -n "$sha" && -n "$payload" ]] \
     || _die "requires --repo-slug --ident --sha --payload"
-[[ -n "$plugin_sha" ]] || plugin_sha="unknown"
+[[ -n "$plugin_sha" ]] || plugin_sha="$(_plugin_sha "${DURABLE_LOG_PLUGIN_ROOT:-}")"
 [[ -n "$out_dir" ]] || out_dir="$HOME/.claude/code-review-suite/logs"
 [[ -n "$ts" ]] || ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 

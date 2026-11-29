@@ -139,8 +139,8 @@ Reply **after** pushing so that references to committed code are accurate.
 #### 8.1. Fit every reply before posting any
 Compose the replies one at a time, in order, never in parallel. For each actionable comment:
 
-1. Create a work directory of its own, `${CLAUDE_TEMP_DIR}/address-pr-comments/reply-<n>/` (`<n>` counts
-   from 1), so no two replies share files.
+1. Create a work directory of its own, `/tmp/claude-${CLAUDE_SESSION_ID}/address-pr-comments/reply-<n>/`
+   (`<n>` counts from 1), so no two replies share files.
 2. Write `<work-dir>/brief.md`:
    - **Question:** the root comment's body, verbatim. For a review-level comment, the review body.
    - **Asker:** the root comment's `author.login`.

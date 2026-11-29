@@ -2,19 +2,88 @@
 """housekeeper-freshness — deterministic dependency/version freshness engine.
 
 Emits a JSON array of stale-version tuples for the code-review-suite
-housekeeper specialist. Pure-stdlib (pyproject parsing needs tomllib, 3.11+).
-Source classes: github-actions, runner, npm, nuget, docker, pypi. See
-agents/housekeeper-reviewer.md.
+housekeeper specialist. Pure-stdlib, Python 3.9+; pyproject.toml parsing needs
+tomllib (3.11+), and without it the engine emits one `note` tuple per in-scope
+pyproject.toml instead. Source classes: github-actions, runner, npm, nuget,
+docker, pypi. See agents/housekeeper-reviewer.md.
 """
 import argparse
 import gzip
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+try:
+    import tomllib  # noqa: F401  (probed here; parse_pyproject imports it lazily)
+    HAVE_TOMLLIB = True
+except ImportError:
+    HAVE_TOMLLIB = False
+
+# The engine's oldest supported Python, and the exit code main() returns below it.
+MIN_PYTHON = (3, 9)
+EXIT_PYTHON_TOO_OLD = 3
+
+TOMLLIB_MISSING_NOTE = "pyproject.toml dependencies not checked (Python 3.11+ needed)"
+
+# The only host a GitHub token is ever sent to.
+GITHUB_API_HOST = "api.github.com"
+
+
+def resolve_github_token(env=None, run=None):
+    """Return a GitHub token, or None: GH_TOKEN, then GITHUB_TOKEN, then
+    `gh auth token --hostname github.com` when gh is installed. The token is
+    never printed or logged; gh's stderr is discarded."""
+    env = os.environ if env is None else env
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    run = subprocess.run if run is None else run
+    try:
+        done = run(
+            ["gh", "auth", "token", "--hostname", "github.com"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    token = (done.stdout or b"").decode("utf-8", "replace").strip()
+    return token or None
+
+
+def _github_rate_limited(status, headers):
+    """True for GitHub's rate-limit answers: 429, or 403 with no requests left."""
+    if status == 429:
+        return True
+    remaining = headers.get("X-RateLimit-Remaining") if headers is not None else None
+    return status == 403 and str(remaining).strip() == "0"
+
+
+def github_request(url, token):
+    """A GET Request for url. The token is attached only when url is https on
+    api.github.com, and as an unredirected header, so urllib never forwards it
+    when it follows a redirect."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "code-review-suite-housekeeper",
+            "Accept": "application/json",
+            "Cache-Control": "no-cache",
+        },
+    )
+    parts = urllib.parse.urlsplit(url)
+    if token and parts.scheme == "https" and parts.hostname == GITHUB_API_HOST:
+        req.add_unredirected_header("Authorization", "Bearer " + token)
+    return req
 
 
 # --- changed-lines parsing (for T3 target modulation) ----------------------
@@ -61,8 +130,64 @@ class Registry:
     then emits no finding — honouring the no-untrustworthy-answer rule).
     """
 
-    def __init__(self, fixtures_dir=None):
+    def __init__(self, fixtures_dir=None, github_token=None, urlopen=None):
         self.fixtures_dir = fixtures_dir
+        # A token string, or a callable that returns one (or None), called once on
+        # the first request that needs it.
+        self._github_token = github_token
+        self._urlopen = urllib.request.urlopen if urlopen is None else urlopen
+        # Set once an unauthenticated GitHub request hits the rate limit; later
+        # requests then go straight to the token path.
+        self._github_limited = False
+        self._github_public = {}
+
+    def _token(self):
+        if callable(self._github_token):
+            self._github_token = self._github_token()
+        return self._github_token
+
+    def _github_try(self, url, token):
+        """One GitHub API GET: (status, parsed JSON or None, headers or None)."""
+        try:
+            with self._urlopen(github_request(url, token), timeout=10) as resp:
+                return 200, json.load(resp), None
+        except urllib.error.HTTPError as e:
+            return e.code, None, e.headers
+        except (urllib.error.URLError, ValueError, TimeoutError, OSError):
+            return 0, None, None
+
+    def _repo_is_public(self, owner_repo, token):
+        """True only when GitHub says owner_repo is not private. Cached per run."""
+        if owner_repo not in self._github_public:
+            status, doc, _ = self._github_try(
+                "https://%s/repos/%s" % (GITHUB_API_HOST, owner_repo), token)
+            self._github_public[owner_repo] = (
+                status == 200 and isinstance(doc, dict) and doc.get("private") is False)
+        return self._github_public[owner_repo]
+
+    def _github_get(self, url):
+        """GET a GitHub API url as JSON, or None on any miss/error.
+
+        The token only raises the rate limit; it never widens what the engine
+        can see. A request goes out unauthenticated first, so a private or
+        missing repository is a 404 and no finding. Only once GitHub's
+        unauthenticated rate limit is hit is the token used, and then only for a
+        repository GitHub reports as public: a fork's workflow could otherwise
+        name a private repository the user can read, and its release tag would
+        reach the posted review. See github_request for where a token may go."""
+        if not self._github_limited:
+            status, doc, headers = self._github_try(url, None)
+            if status == 200:
+                return doc
+            if not _github_rate_limited(status, headers):
+                return None
+            self._github_limited = True
+        token = self._token()
+        match = re.match(r"^/repos/([^/]+/[^/]+)/", urllib.parse.urlsplit(url).path)
+        if not token or not match or not self._repo_is_public(match.group(1), token):
+            return None
+        status, doc, _ = self._github_try(url, token)
+        return doc if status == 200 else None
 
     def _slug(self, item):
         return item.replace("/", "__")
@@ -75,6 +200,8 @@ class Registry:
                     return json.load(fh)
             except (OSError, ValueError):
                 return None
+        if source == "github-actions":
+            return self._github_get(url)
         req = urllib.request.Request(
             url,
             headers={
@@ -84,7 +211,7 @@ class Registry:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with self._urlopen(req, timeout=10) as resp:
                 return json.load(resp)
         except (urllib.error.URLError, ValueError, TimeoutError, OSError):
             return None
@@ -533,8 +660,8 @@ def parse_pyproject(text):
     """Return [(name, spec, line)] from a pyproject.toml: PEP 621
     [project].dependencies + [project.optional-dependencies], and Poetry
     [tool.poetry.dependencies] + [tool.poetry.group.<g>.dependencies]. Uses
-    stdlib tomllib (lazy import; returns [] if unavailable — the agent gates on
-    python>=3.11). tomllib discards line numbers, so each dependency's line is
+    stdlib tomllib (lazy import; returns [] if unavailable, and collect_findings
+    then emits a note per pyproject.toml instead). tomllib discards line numbers, so each dependency's line is
     resolved by a best-effort first-occurrence scan for its name (one
     declaration per line assumed, consistent with the csproj/npm parsers)."""
     try:
@@ -1408,6 +1535,19 @@ def collect_pypi(pyproject_text, requirements_text, changed_lines, registry):
     return findings
 
 
+def pyproject_unchecked_notes(pyproject_text):
+    """One `note` tuple per in-scope pyproject.toml, for a Python without
+    tomllib: its dependencies were not checked, which must not read as current."""
+    return [{
+        "source": "note", "item": None,
+        "current": None, "latest_ga": None, "target": None,
+        "file": path, "line": 0,
+        "licence_current": None, "licence_latest": None,
+        "health": None,
+        "note": TOMLLIB_MISSING_NOTE,
+    } for path in sorted(pyproject_text)]
+
+
 def collect_findings(root, changed_files, changed_lines, registry):
     def read(path):
         try:
@@ -1487,6 +1627,8 @@ def collect_findings(root, changed_files, changed_lines, registry):
     findings += collect_nuget(csproj_text, props_text, changed_lines, registry)
     findings += collect_docker(dockerfile_text, changed_lines, registry)
     findings += collect_pypi(pyproject_text, requirements_text, changed_lines, registry)
+    if not HAVE_TOMLLIB:
+        findings += pyproject_unchecked_notes(pyproject_text)
     # Deterministic ordering for hash stability.
     findings.sort(key=lambda f: (f["file"], f["line"], f["source"], f["item"]))
     return findings
@@ -1495,6 +1637,9 @@ def collect_findings(root, changed_files, changed_lines, registry):
 # --- CLI --------------------------------------------------------------------
 
 def main(argv=None):
+    if sys.version_info < MIN_PYTHON:
+        sys.stderr.write("housekeeper-freshness: python3 >= %d.%d required\n" % MIN_PYTHON)
+        return EXIT_PYTHON_TOO_OLD
     parser = argparse.ArgumentParser(prog="housekeeper-freshness")
     parser.add_argument("--root", required=True)
     parser.add_argument("--changed-files-from", required=True)
@@ -1508,7 +1653,9 @@ def main(argv=None):
     with open(args.changed_lines_from, encoding="utf-8") as fh:
         changed_lines = parse_changed_lines(fh.read())
 
-    registry = Registry(args.registry_fixtures)
+    # The token is looked up on the first GitHub call only; fixture runs make
+    # none, so they never look.
+    registry = Registry(args.registry_fixtures, github_token=resolve_github_token)
     findings = collect_findings(args.root, changed_files, changed_lines, registry)
     json.dump(findings, sys.stdout)
     sys.stdout.write("\n")

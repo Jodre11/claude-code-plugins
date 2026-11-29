@@ -1,5 +1,7 @@
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -7,9 +9,22 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ENGINE = REPO / "plugins/code-review-suite/bin/housekeeper-freshness"
+
+
+try:
+    import tomllib  # noqa: F401
+    HAVE_TOMLLIB = True
+except ImportError:
+    HAVE_TOMLLIB = False
+# pyproject.toml parsing needs tomllib; on Python 3.9 and 3.10 these tests skip and
+# StockPythonTest covers the note the engine emits instead.
+NEEDS_TOMLLIB = unittest.skipUnless(HAVE_TOMLLIB, "needs tomllib (Python 3.11+)")
 
 
 def load_engine():
@@ -1399,6 +1414,7 @@ class PyPIProjectParseTest(unittest.TestCase):
     def setUp(self):
         self.m = load_engine()
 
+    @NEEDS_TOMLLIB
     def test_pep621_dependencies_and_optional(self):
         text = (
             "[project]\n"
@@ -1416,6 +1432,7 @@ class PyPIProjectParseTest(unittest.TestCase):
         self.assertEqual(names["flask"], "==2.0.0")
         self.assertEqual(names["pytest"], "==7.0.0")
 
+    @NEEDS_TOMLLIB
     def test_poetry_tables_and_python_skipped(self):
         text = (
             "[tool.poetry.dependencies]\n"
@@ -1432,6 +1449,7 @@ class PyPIProjectParseTest(unittest.TestCase):
         self.assertEqual(names["flask"], "2.0.0")
         self.assertEqual(names["pytest"], "~7.0")
 
+    @NEEDS_TOMLLIB
     def test_line_numbers_point_at_declaration(self):
         text = (
             "[project]\n"
@@ -1445,6 +1463,7 @@ class PyPIProjectParseTest(unittest.TestCase):
     def test_empty_or_no_deps_returns_empty(self):
         self.assertEqual(self.m.parse_pyproject('[project]\nname = "x"\n'), [])
 
+    @NEEDS_TOMLLIB
     def test_non_string_pep621_dep_is_skipped_not_raised(self):
         text = (
             "[project]\n"
@@ -1624,6 +1643,7 @@ class PyPICollectTest(unittest.TestCase):
                                   {"requirements.txt": {1, 2}}, reg)
         self.assertEqual(out, [])
 
+    @NEEDS_TOMLLIB
     def test_pyproject_source_routed_through_collector(self):
         reg = self._reg(PYPI_REL)
         text = ('[project]\ndependencies = [\n  "requests==2.20.0",\n]\n')
@@ -1778,6 +1798,7 @@ class PyPIWiringTest(unittest.TestCase):
                 capture_output=True, text=True, check=True)
             return [f for f in json.loads(out.stdout) if f["source"] == "pypi"]
 
+    @NEEDS_TOMLLIB
     def test_source_only_change_pulls_in_pyproject(self):
         with tempfile.TemporaryDirectory() as d:
             root = self._tree(d)
@@ -1798,6 +1819,7 @@ class PyPIWiringTest(unittest.TestCase):
 
 
 class PyPIOnDiskFixtureTest(unittest.TestCase):
+    @NEEDS_TOMLLIB
     def test_source_only_change_surfaces_pyproject_finding(self):
         fixtures = REPO / "tests/fixtures/static-analysis/housekeeper-pypi"
         if not fixtures.exists():
@@ -1819,6 +1841,216 @@ class PyPIOnDiskFixtureTest(unittest.TestCase):
             items = {f["item"]: f for f in pypi}
             self.assertEqual(items["requests"]["target"], "2.31.0")
             self.assertEqual(items["urllib3"]["health"]["state"], "yanked")
+
+
+def _pypi_tree(d):
+    """Two units, app/ with a pyproject.toml and tools/ with a requirements.txt,
+    each with one changed source file, plus a recorded pypi fixture for requests."""
+    root = pathlib.Path(d)
+    (root / "app").mkdir()
+    (root / "tools").mkdir()
+    (root / "app/module.py").write_text("x = 1\n")
+    (root / "tools/run.py").write_text("x = 1\n")
+    (root / "app/pyproject.toml").write_text(
+        '[project]\nname = "app"\ndependencies = [\n  "requests==2.20.0",\n]\n')
+    (root / "tools/requirements.txt").write_text("requests==2.20.0\n")
+    fx = root / "registry/pypi"
+    fx.mkdir(parents=True)
+    (fx / "requests.json").write_text(json.dumps({
+        "releases": {"2.20.0": [{"yanked": False}], "2.31.0": [{"yanked": False}]}}))
+    return root
+
+
+CHANGED_SOURCES = ["app/module.py", "tools/run.py"]
+
+
+class StockPythonTest(unittest.TestCase):
+    """Python 3.9 and 3.10 have no tomllib: the engine still runs, checks
+    requirements files, and says which pyproject.toml it could not check."""
+
+    def setUp(self):
+        self.m = load_engine()
+
+    def _collect(self, root):
+        return self.m.collect_findings(
+            str(root), CHANGED_SOURCES, {}, self.m.Registry(str(root / "registry")))
+
+    def test_note_per_pyproject_without_tomllib(self):
+        self.m.HAVE_TOMLLIB = False
+        self.m.parse_pyproject = lambda text: []
+        with tempfile.TemporaryDirectory() as d:
+            out = self._collect(_pypi_tree(d))
+        notes = [f for f in out if f["source"] == "note"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["file"], "app/pyproject.toml")
+        self.assertEqual(notes[0]["line"], 0)
+        self.assertEqual(notes[0]["note"], "pyproject.toml dependencies not checked (Python 3.11+ needed)")
+        self.assertIsNone(notes[0]["health"])
+        pypi = [f for f in out if f["source"] == "pypi"]
+        self.assertEqual([f["file"] for f in pypi], ["tools/requirements.txt"])
+
+    @NEEDS_TOMLLIB
+    def test_no_note_with_tomllib(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = self._collect(_pypi_tree(d))
+        self.assertEqual([f for f in out if f["source"] == "note"], [])
+        self.assertEqual(sorted(f["file"] for f in out if f["source"] == "pypi"),
+                         ["app/pyproject.toml", "tools/requirements.txt"])
+
+    def test_stock_macos_python_end_to_end(self):
+        stock = pathlib.Path("/usr/bin/python3")
+        if not stock.exists():
+            self.skipTest("no /usr/bin/python3")
+        probe = subprocess.run([str(stock), "-c", "import tomllib"], capture_output=True)
+        if probe.returncode == 0:
+            self.skipTest("/usr/bin/python3 has tomllib")
+        with tempfile.TemporaryDirectory() as d:
+            root = _pypi_tree(d)
+            files = root / "files.txt"
+            lines = root / "lines.txt"
+            files.write_text("".join(c + "\n" for c in CHANGED_SOURCES))
+            lines.write_text("Changed lines:\n")
+            out = subprocess.run(
+                [str(stock), "-I", str(ENGINE), "--root", str(root),
+                 "--changed-files-from", str(files), "--changed-lines-from", str(lines),
+                 "--registry-fixtures", str(root / "registry")],
+                capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        findings = json.loads(out.stdout)
+        self.assertEqual([(f["source"], f["file"]) for f in findings],
+                         [("note", "app/pyproject.toml"), ("pypi", "tools/requirements.txt")])
+
+    def test_python_below_minimum_exits_3(self):
+        self.m.MIN_PYTHON = (99, 0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = self.m.main(["--root", ".", "--changed-files-from", "x", "--changed-lines-from", "y"])
+        self.assertEqual(rc, 3)
+        self.assertIn("python3 >= 99.0 required", err.getvalue())
+
+
+class GitHubTokenTest(unittest.TestCase):
+    URL = "https://api.github.com/repos/actions/checkout/releases/latest"
+
+    def setUp(self):
+        self.m = load_engine()
+
+    def test_token_from_env_prefers_gh_token(self):
+        def never(*a, **k):
+            self.fail("gh must not run when the env has a token")
+        self.assertEqual(self.m.resolve_github_token({"GH_TOKEN": "a", "GITHUB_TOKEN": "b"}, never), "a")
+        self.assertEqual(self.m.resolve_github_token({"GITHUB_TOKEN": " b \n"}, never), "b")
+
+    def test_token_from_gh(self):
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"gho_x\n")
+        self.assertEqual(self.m.resolve_github_token({}, run), "gho_x")
+        self.assertEqual(seen, [["gh", "auth", "token", "--hostname", "github.com"]])
+
+    def test_token_absent(self):
+        def missing(cmd, **kw):
+            raise FileNotFoundError(cmd[0])
+        self.assertIsNone(self.m.resolve_github_token({}, missing))
+        def failed(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 1, stdout=b"")
+        self.assertIsNone(self.m.resolve_github_token({"GH_TOKEN": "  "}, failed))
+
+    def test_token_only_to_https_api_github_com(self):
+        req = self.m.github_request(self.URL, "t0k")
+        self.assertEqual(req.unredirected_hdrs.get("Authorization"), "Bearer t0k")
+        self.assertNotIn("Authorization", req.headers)
+        for url in ("http://api.github.com/repos/a/b/releases/latest",
+                    "https://api.github.com.evil.example/x",
+                    "https://example.invalid/repos/a/b"):
+            r = self.m.github_request(url, "t0k")
+            self.assertNotIn("Authorization", dict(r.header_items()), url)
+
+    def test_token_not_forwarded_on_redirect(self):
+        req = self.m.github_request(self.URL, "t0k")
+        new = urllib.request.HTTPRedirectHandler().redirect_request(
+            req, io.BytesIO(b""), 302, "Found", {}, "https://elsewhere.example/x")
+        self.assertNotIn("Authorization", dict(new.header_items()))
+
+    # A 403 with no requests left: GitHub's unauthenticated rate limit.
+    LIMITED = (403, {"X-RateLimit-Remaining": "0"})
+
+    def _registry(self, responses, token="t0k"):
+        """responses: a list of dicts (a 200 body) or (status, headers) pairs,
+        served in order. calls records (path, Authorization) per request."""
+        calls = []
+
+        def urlopen(req, timeout=None):
+            calls.append((urllib.parse.urlsplit(req.full_url).path, dict(req.header_items()).get("Authorization")))
+            r = responses.pop(0)
+            if isinstance(r, tuple):
+                raise urllib.error.HTTPError(req.full_url, r[0], "x", r[1], io.BytesIO(b""))
+            return io.BytesIO(json.dumps(r).encode())
+        return self.m.Registry(github_token=token, urlopen=urlopen), calls
+
+    REL = "/repos/actions/checkout/releases/latest"
+    REPO = "/repos/actions/checkout"
+
+    def test_unauthenticated_first_and_token_never_looked_up(self):
+        def resolver():
+            self.fail("no token is needed while the unauthenticated limit holds")
+        reg, calls = self._registry([{"tag_name": "v4.2.1"}], token=resolver)
+        self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v4.2.1"})
+        self.assertEqual(calls, [(self.REL, None)])
+
+    def test_private_or_missing_repo_is_not_retried_with_token(self):
+        for status in (404, 401, (403, {})):
+            r = status if isinstance(status, tuple) else (status, {})
+            reg, calls = self._registry([r])
+            self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+            self.assertEqual(calls, [(self.REL, None)], status)
+
+    def test_rate_limit_uses_token_for_a_public_repo(self):
+        for limited in (self.LIMITED, (429, {})):
+            reg, calls = self._registry([limited, {"private": False}, {"tag_name": "v4.2.1"}])
+            self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v4.2.1"})
+            self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k"), (self.REL, "Bearer t0k")])
+
+    def test_rate_limit_never_reads_a_private_repo(self):
+        for repo in ({"private": True}, {}, (404, {})):
+            reg, calls = self._registry([self.LIMITED, repo])
+            self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+            self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k")], repo)
+
+    def test_rate_limit_without_token_gives_up(self):
+        reg, calls = self._registry([self.LIMITED], token=None)
+        self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+        self.assertEqual(calls, [(self.REL, None)])
+
+    def test_rejected_token_gives_no_finding(self):
+        reg, calls = self._registry([self.LIMITED, (401, {})])
+        self.assertIsNone(reg.fetch("github-actions", "actions/checkout", self.URL))
+        self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k")])
+
+    def test_after_the_limit_the_token_path_is_direct_and_public_is_cached(self):
+        n = []
+
+        def resolver():
+            n.append(1)
+            return "t0k"
+        reg, calls = self._registry(
+            [self.LIMITED, {"private": False}, {"tag_name": "v1"}, {"tag_name": "v2"}], token=resolver)
+        self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v1"})
+        self.assertEqual(reg.fetch("github-actions", "actions/checkout", self.URL), {"tag_name": "v2"})
+        self.assertEqual(n, [1])
+        self.assertEqual(calls, [(self.REL, None), (self.REPO, "Bearer t0k"), (self.REL, "Bearer t0k"),
+                                 (self.REL, "Bearer t0k")])
+
+    def test_token_never_in_findings(self):
+        reg, _ = self._registry([self.LIMITED, {"private": False}, {"tag_name": "v4.2.1"}], token="sentinel-t0k")
+        out = self.m.collect_github_actions(
+            [".github/workflows/ci.yml"],
+            {".github/workflows/ci.yml": "      - uses: actions/checkout@v3\n"},
+            {".github/workflows/ci.yml": {1}}, reg)
+        self.assertEqual(len(out), 1)
+        self.assertNotIn("sentinel-t0k", json.dumps(out))
 
 
 if __name__ == "__main__":

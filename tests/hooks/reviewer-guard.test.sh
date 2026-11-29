@@ -186,7 +186,9 @@ for c in "sed -n '/start/,/end/p' f" "sed '\$d' f" "sed -n '1!p' f" "sed -ne 's/
         "sed 's/a\\/b/c/g' f" "sed -E 's/(x|y)/z/2' f" 'sed q f' 'deno test x_test.ts' 'bun ./x.ts'; do
     expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
 done
-for c in "python3 -c 'import tomllib'" 'python3 --version' 'node --version' 'bash script.sh' 'python3 -m json.tool f' \
+# The housekeeper no longer probes for tomllib, so no inline program is allowed.
+expect deny "a reviewer is denied python3 -c 'import tomllib'" "python3 -c 'import tomllib'" "$REVIEWER"
+for c in 'python3 --version' 'node --version' 'bash script.sh' 'python3 -m json.tool f' \
         'which python3' 'command -v python3' "echo '\$(git log)'" 'bash -euo pipefail script.sh' 'bash -x s.sh' \
         'python3 -I script.py' 'python3 -u -m json.tool f' 'python3 script.py -c x' "sed -n 's/a/b/p' f" \
         "sed -E 's/(a)/\\1/g' f" 'deno run main.ts' 'bun run build.js' "sed 's/a/b/g;s/c/d/' src/web.ts" \

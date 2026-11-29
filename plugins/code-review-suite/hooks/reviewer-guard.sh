@@ -84,11 +84,6 @@ _assignment_ok() {
     esac
 }
 
-# _inline_ok <program>: 0 for the one inline interpreter program a reviewer prompt runs (the housekeeper's probe).
-_inline_ok() {
-    [[ "$1" == "import tomllib" ]]
-}
-
 # _sed_safe <program>: 0 if a sed program is one or more ;-separated commands of the forms a reviewer needs: an
 # optional address (a line number, $, or a /regex/, singly or as a range, optionally negated) and then p, d, q, =,
 # or s/regex/replacement/ with only the g, p, I, i and digit flags. Anything else (e, w, W, r, {…}, y, another
@@ -129,7 +124,7 @@ _sub_extra_denied() {
 #              wrap_skip marks the value of an option that takes one. env -S splits a string into a new command.
 #   prog       a shell (sh) or an interpreter (in) appeared anywhere in the stage and its program file has not:
 #              until it does, only allowlisted options pass, and prog_need denies the stage if it ends first (the
-#              program comes from stdin). prog_e marks the housekeeper's inline probe and prog_skip an option's value.
+#              program comes from stdin). prog_skip marks an option's value.
 #   tool       awk or sed appeared; a program that runs a command or writes a file is denied. tool_skip marks an
 #              option's value.
 #   lookup     the command is which, type, whereis, whence, hash or command -v, so a shell or interpreter name is data.
@@ -149,7 +144,6 @@ reset_stage() {
     prog=""
     prog_name=""
     prog_need=0
-    prog_e=0
     prog_skip=0
     tool=""
     tool_skip=0
@@ -277,17 +271,12 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
             continue
         fi
         # A shell or interpreter runs a program this walk cannot see unless the program is a file. Before that file
-        # operand only a short list of options is allowed; the housekeeper's python3 -c probe is the one inline
-        # program, and a program from stdin (no operand, -, /dev/stdin) is denied. Words after the operand are the
+        # operand only a short list of options is allowed: an inline program (-c, -e) is denied, and so is a program
+        # from stdin (no operand, -, /dev/stdin). Words after the operand are the
         # program's own arguments.
         if [[ -n "$prog" ]]; then
             if (( prog_skip )); then
                 prog_skip=0
-            elif (( prog_e )); then
-                prog_e=0
-                _inline_ok "$w" || hook_deny "$msg"
-                prog=""
-                prog_need=0
             else
                 # A program from stdin, or a URL or package specifier (data:, https:, npm:, jsr:...) in any case.
                 case "$w" in
@@ -313,8 +302,6 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                         --version|-V|--help|-h|-m)
                             prog=""
                             prog_need=0 ;;
-                        -c)
-                            prog_e=1 ;;
                         -B|-I|-u|-E|-s|-S|-q|-O|-OO|-b|-bb|-P)
                             case "$prog_name" in
                                 python*|pypy*) ;;

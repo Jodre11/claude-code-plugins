@@ -144,8 +144,27 @@ for c in "bash -c 'git commit -m x'" "sh -c 'echo hi'" "bash -lc 'git status'" "
         "perl -e 'system q(git push)'" 'echo "$(git commit -m x)"' 'echo "`git push`"'; do
     expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
 done
-for c in "python3 -c 'import tomllib'" 'bash script.sh' "echo '\$(git log)'" "grep -n 'git push' README.md" \
-        "grep -n eval src/a.js"; do
+# Second review round: stdin-fed and bundled forms, wrappers away from command position, a broader environment, awk
+# and sed programs that run commands, and git options that point at another repository.
+for c in "echo 'git commit -m x' | bash" "bash <<< 'git commit -m x'" 'bash -s < x.sh' 'sh -' 'zsh' \
+        'python3 - < x.py' "echo 'x' | python3" "perl -I lib -e 'system q(git push)'" "python3 -c 'print(1)'" \
+        "node -pe 'x'" "perl -ne 'x' f" "ruby -e 'x'" "php -r 'x'" "deno eval 'x'" "fish --command 'x'" \
+        "pwsh -Command 'x'" 'xargs env GIT_DIR=x git log' "timeout 5 env -S 'git commit -m x'" \
+        'nice env HOME=/x git log' \
+        '{ eval x; }' 'if eval x; then true; fi' 'declare -x GIT_DIR=x; git log' 'HOME=/x git log' \
+        'XDG_CONFIG_HOME=/x git log' 'PATH=/x git log' 'LESS=+!sh git log' 'git --git-dir=/x log' \
+        'git --work-tree /x status' 'git --namespace x log' 'echo "$(date)"' "awk 'BEGIN{system(\"git push\")}'" \
+        "git log | awk '{print | \"sh\"}'" "sed 's/^/git /e' f" "sed '1e git push' f" 'timeout 5 sh -c x' \
+        'git branch -i newb' 'git branch --sort=refname newb' 'git branch -v newb' 'git branch -a newb' \
+        'git tag -n v1' "git tag --format='%(refname)' v1"; do
+    expect deny "a reviewer is denied $c"                               "$c"                     "$REVIEWER"
+done
+for c in "python3 -c 'import tomllib'" 'python3 --version' 'node --version' 'bash script.sh' 'python3 -m json.tool f' \
+        'which python3' 'command -v python3' 'git log | grep python' 'git log | grep -c bash' "echo '\$(git log)'" \
+        "grep -n 'git push' README.md" 'grep -n eval src/a.js' 'grep -rn env src' "awk -F'|' '{print \$1}' f" \
+        "awk -F '|' '{print \$1}' f" "sed -n '1,5p' f" "sed 's/a/b/g' f" 'NO_COLOR=1 git log' 'LANG=C git log' \
+        "find . -name '*.py' -exec ruff check {} +" "git branch --list 'feat*'" 'git tag --contains HEAD' \
+        'git branch -a --merged main' 'git tag -n --list v*'; do
     expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
 done
 # Dual-use subcommands are allowed in their read forms only.
@@ -161,8 +180,9 @@ done
 for c in 'git config --get remote.origin.url' 'git config remote.origin.url' 'git config --list' 'git config -l' \
         'git config --show-origin --get-all a.b' 'git config get user.name' 'git config --file x.cfg --get a.b' \
         'git branch' 'git branch -a' 'git branch -vv' 'git branch --list feat/*' 'git branch -r --contains HEAD' \
-        'git branch --format=%(refname) --sort -committerdate' 'git tag' 'git tag -l v*' 'git tag --points-at HEAD' \
-        'git symbolic-ref refs/remotes/origin/HEAD' 'git symbolic-ref --short HEAD' 'git hash-object -t tree /dev/null' \
+        "git branch --format='%(refname)' --sort -committerdate" 'git tag' 'git tag -l v*' 'git tag --points-at HEAD' \
+        'git symbolic-ref refs/remotes/origin/HEAD' 'git symbolic-ref --short HEAD' \
+        'git hash-object -t tree /dev/null' \
         'git hash-object f'; do
     expect none "a reviewer may run $c"                                 "$c"                     "$REVIEWER"
 done

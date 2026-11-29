@@ -4,9 +4,12 @@
 # mutate the repository. This hook denies a mutating git subcommand (git_sub_mutating in _lib.sh) from any reviewer
 # type, wherever git appears in the command: it tokenises the command (shell_words) and runs the git walk from every
 # word whose command name is git, so a prefix, wrapper, pipeline stage or path (/usr/bin/git) does not hide it.
-# It also denies what would hide or redirect git: a -c or --config-env key that is not display-only, a GIT_*, editor
-# or non-cat pager assignment, env -S, eval, a shell's -c, an interpreter's inline program that names git, a quoted
-# command substitution that runs git, and the write forms of config, branch, tag, symbolic-ref and hash-object.
+# It also denies what would hide or redirect git: a -c or --config-env key that is not display-only, --git-dir,
+# --work-tree and --namespace, an environment assignment outside a short allowlist (locale, terminal, colour, a cat
+# pager), env -S, eval, a shell's -c or -s, an interpreter's inline program, a shell or interpreter reading its program
+# from stdin, an awk or sed program that runs commands, a live command substitution inside quotes, and the write forms
+# of config, branch, tag, symbolic-ref and hash-object.
+# It is a tripwire, not a sandbox: a program file a reviewer writes and then runs is beyond any word-level check.
 # The payload carries agent_type inside a subagent and also in a main session started with --agent, so a reviewer
 # run as the main agent is bound too; an ordinary main session has no agent_type and is untouched.
 # The hook never allows: the native permission rules, which subagents inherit, decide everything else.
@@ -68,20 +71,32 @@ _config_key_ok() {
     return 1
 }
 
-# _assignment_ok <name=value>: 0 for an environment assignment that cannot redirect git. GIT_* (GIT_DIR, GIT_EDITOR,
-# GIT_CONFIG_*, GIT_EXTERNAL_DIFF and the rest), an editor and a less preprocessor can; a pager may only be cat.
+# _assignment_ok <name=value>: 0 for an environment assignment a reviewer may make: locale, time zone, terminal and
+# colour settings, git's prompt and lock switches, and a pager that is cat. Anything else (GIT_*, HOME,
+# XDG_CONFIG_HOME, PATH, an editor, LESS*, MANPAGER) can point git at another config or program.
 _assignment_ok() {
     local name="${1%%=*}" value="${1#*=}"
     case "$name" in
         GIT_PAGER|PAGER)
             [[ -z "$value" || "$value" == cat ]] ;;
+        LANG|LANGUAGE|LC_*|TZ|TERM|NO_COLOR|FORCE_COLOR|CLICOLOR|CLICOLOR_FORCE|COLUMNS|LINES|\
         GIT_TERMINAL_PROMPT|GIT_OPTIONAL_LOCKS)
             return 0 ;;
-        GIT_*|EDITOR|VISUAL|LESSOPEN|LESSCLOSE)
-            return 1 ;;
         *)
-            return 0 ;;
+            return 1 ;;
     esac
+}
+
+# _inline_ok <program>: 0 for the one inline interpreter program a reviewer prompt runs (the housekeeper's probe).
+_inline_ok() {
+    [[ "$1" == "import tomllib" ]]
+}
+
+# _sed_runs <word>: 0 if a sed program word holds the e command or the s///e flag, which run text as a command.
+_sed_runs() {
+    local cmd_re='(^|[;{}[:space:]])[0-9$,]*e([[:space:];}]|$)'
+    local flag_re='[/|#,:@!][gpIiMm0-9w]*e[gpIiMm0-9]*([;}[:space:]]|$)'
+    [[ "$1" =~ $cmd_re || "$1" =~ $flag_re ]]
 }
 
 # _sub_extra_denied <subcommand>: subcommands a reviewer never needs that run external programs or reach credentials.
@@ -94,29 +109,55 @@ _sub_extra_denied() {
 }
 
 # The walk keeps this state for each pipeline stage, reset at every | and ;:
-#   at_cmd     the word is in command position: first, or after env, export, command, exec, sudo and the like, or
-#              after an assignment. Assignments and eval are judged only here.
-#   after_env  the last command word was env, so an option word is env's (-S splits a string into a new command);
-#              env_skip marks the value of its -u or -C.
-#   shell      a shell word (bash, sh, zsh...) appeared, so a later -c option runs a program this walk cannot see.
-#   interp     an interpreter word (python, node, perl...) appeared; interp_e marks the word after its -c or -e.
+#   at_cmd     the word is in shell command position: first, after an assignment, or after a word that keeps it
+#              (command, builtin, time, noglob, {, !, if, then, do...). Assignments are judged and eval is denied here.
+#   decl       export, declare, typeset, readonly or local appeared, so every later NAME=value word is judged.
+#   wrap       env or sudo appeared anywhere (xargs env, nice env too), so its options and assignments come next;
+#              wrap_skip marks the value of an option that takes one. env -S splits a string into a new command.
+#   wpos       the word follows an exec wrapper (xargs, nice, timeout, find -exec...), so it may be a command name.
+#   prog       a shell (sh) or an interpreter (in) appeared; from then on in the stage a shell's -c or -s and an
+#              interpreter's inline program (other than the housekeeper's probe) are denied. prog_need is set while a
+#              shell or interpreter run as a command has had no program operand, so reaching the end of the stage
+#              means it reads its program from stdin. prog_e marks an inline program and prog_skip an option's value.
+#   tool       awk or sed appeared; a program word that runs commands is denied. tool_skip marks an option's value.
+#   lookup     the stage looks a name up (which, type, command -v), so a shell or interpreter name is only data.
 #   cfg_value  the previous git global option was -c or --config-env, so this word is its key=value.
 #   sub        a dual-use subcommand (remote, config, branch, tag, symbolic-ref, hash-object) allowed only in its read
 #              forms; sub_skip, sub_list and sub_pos hold its argument state.
 #   prev_m     the m element shell_words put before this word, if any (d: every $ in it is quoted).
+# A word inside a git invocation (its global options, or the arguments of a dual-use subcommand) is git's, so the
+# shell-level checks skip it until find's -exec starts another command.
 reset_stage() {
     at_cmd=1
-    after_env=0
-    env_skip=0
-    shell=0
-    interp=0
-    interp_e=0
+    keep_opts=0
+    decl=0
+    wrap=""
+    wrap_skip=0
+    wpos=0
+    prog=""
+    prog_name=""
+    prog_need=0
+    prog_e=0
+    prog_skip=0
+    tool=""
+    tool_skip=0
+    lookup=0
     cfg_value=0
     sub=""
     sub_skip=0
     sub_list=0
     sub_pos=0
 }
+# end_stage: a shell or interpreter run as a command whose program never came reads it from stdin.
+end_stage() {
+    if (( prog_need )); then
+        hook_deny "$msg"
+    fi
+    reset_stage
+}
+ASSIGN_RE='^[A-Za-z_][A-Za-z0-9_]*='
+SHELL_FLAG_RE='^-[A-Za-z]*[cs][A-Za-z]*$'
+INLINE_FLAG_RE='^-[A-Za-z]*[ceEpr]$'
 GW_ACTIVE=0
 prev_m=""
 reset_stage
@@ -129,7 +170,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
         '|'|';')
             GW_ACTIVE=0
             prev_m=""
-            reset_stage
+            end_stage
             continue ;;
         *)
             prev_m=""
@@ -140,54 +181,177 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
     word_m="$prev_m"
     prev_m=""
 
-    # A command substitution inside "…" stays one word; one that runs git hides it from the walk.
+    # A live command substitution inside "…" stays one word, so the commands in it are hidden from the walk.
     # shellcheck disable=SC2016  # a literal $( is matched
-    if [[ "$w" == *git* && ( "$w" == *'`'* || ( "$w" == *'$('* && "$word_m" != *d* ) ) ]]; then
+    if [[ "$w" == *'`'* || ( "$w" == *'$('* && "$word_m" != *d* ) ]]; then
         hook_deny "$msg"
     fi
 
-    if (( at_cmd )); then
-        if (( env_skip )); then
-            env_skip=0
-            continue
+    if (( ! GW_ACTIVE && ! cfg_value )); then
+        case "$base" in
+            -exec|-execdir|-ok|-okdir) sub="" ;;
+        esac
+    fi
+    in_git=0
+    if (( GW_ACTIVE || cfg_value )) || [[ -n "$sub" ]]; then
+        in_git=1
+    fi
+
+    cmd_pos=0
+    if (( ! in_git )); then
+        # env and sudo, wherever they appear: their options, assignments, and then the command they run.
+        if [[ -n "$wrap" ]]; then
+            if (( wrap_skip )); then
+                wrap_skip=0
+                continue
+            fi
+            if [[ "$w" =~ $ASSIGN_RE ]]; then
+                _assignment_ok "$w" || hook_deny "$msg"
+                continue
+            fi
+            if [[ "$w" == -* ]]; then
+                case "$wrap:$w" in
+                    env:--split-string*|env:-S*|env:-[A-Za-z]*S*) hook_deny "$msg" ;;
+                    env:-u|env:--unset|env:-C|env:--chdir|sudo:-u|sudo:-g|sudo:-C|sudo:-h|sudo:-p|sudo:-U|\
+                    sudo:-r|sudo:-t|sudo:-D) wrap_skip=1 ;;
+                esac
+                continue
+            fi
+            wrap=""
+            cmd_pos=1
         fi
-        if (( after_env )) && [[ "$w" == -* ]]; then
-            case "$w" in
-                --split-string*|-S*|-[A-Za-z]*S*) hook_deny "$msg" ;;
-                -u|--unset|-C|--chdir) env_skip=1 ;;
+        case "$base" in
+            env|sudo|doas)
+                wrap="sudo"
+                if [[ "$base" == env ]]; then
+                    wrap="env"
+                fi
+                at_cmd=0
+                wpos=0
+                continue ;;
+        esac
+
+        if (( at_cmd )); then
+            if [[ "$w" =~ $ASSIGN_RE ]]; then
+                _assignment_ok "$w" || hook_deny "$msg"
+                continue
+            fi
+            if (( keep_opts )) && [[ "$w" == -* ]]; then
+                if [[ "$w" == -v || "$w" == -V ]]; then
+                    lookup=1
+                fi
+                continue
+            fi
+            keep_opts=0
+            case "$base" in
+                eval) hook_deny "$msg" ;;
+                export|declare|typeset|readonly|local)
+                    decl=1 ;;
+                command|builtin|exec|time|nohup|noglob|nocorrect)
+                    keep_opts=1
+                    continue ;;
+                '{'|'}'|'!'|if|then|else|elif|do|while|until|fi|done)
+                    continue ;;
+                which|type|whereis|whence|hash)
+                    lookup=1 ;;
             esac
-            continue
-        fi
-        if [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            at_cmd=0
+            cmd_pos=1
+        elif (( decl )) && [[ "$w" =~ $ASSIGN_RE ]]; then
             _assignment_ok "$w" || hook_deny "$msg"
             continue
         fi
+        if (( wpos )); then
+            if [[ "$w" == -* || "$w" == '{}' || "$w" =~ ^[0-9.]+[smhd]?$ ]]; then
+                :
+            else
+                wpos=0
+                cmd_pos=1
+            fi
+        fi
         case "$base" in
-            eval) hook_deny "$msg" ;;
-            env) after_env=1; continue ;;
-            export|declare|typeset|readonly|local|command|builtin|exec|nohup|time|sudo) after_env=0; continue ;;
+            xargs|nice|timeout|stdbuf|ionice|caffeinate|nohup|watch|exec|command|time|chronic|unbuffer|-exec|\
+            -execdir|-ok|-okdir)
+                wpos=1 ;;
         esac
-        after_env=0
-        at_cmd=0
-    fi
 
-    # A shell's -c program and an interpreter's -c/-e program run commands this walk cannot see.
-    if (( shell )) && [[ "$w" =~ ^-[A-Za-z]*c[A-Za-z]*$ ]]; then
-        hook_deny "$msg"
+        # A shell's -c or -s, or an interpreter's inline program, runs commands this walk cannot see.
+        if [[ -n "$prog" ]]; then
+            if (( prog_skip )); then
+                prog_skip=0
+            elif (( prog_e )); then
+                prog_e=0
+                prog_need=0
+                _inline_ok "$w" || hook_deny "$msg"
+            elif [[ "$prog" == sh ]]; then
+                case "$w" in
+                    -|--command*|-[Cc]ommand*) hook_deny "$msg" ;;
+                    -o|+o|-O|+O|--rcfile|--init-file) prog_skip=1 ;;
+                    -*|+*) [[ ! "$w" =~ $SHELL_FLAG_RE ]] || hook_deny "$msg" ;;
+                    *) prog_need=0 ;;
+                esac
+            else
+                case "$w" in
+                    -) hook_deny "$msg" ;;
+                    --version|-V|--help|-h|-m) prog_need=0 ;;
+                    --eval=*|--print=*) hook_deny "$msg" ;;
+                    --eval|--print) prog_e=1 ;;
+                    -W|-X) prog_skip=1 ;;
+                    -I)
+                        case "$prog_name" in
+                            perl|ruby) prog_skip=1 ;;
+                        esac ;;
+                    -v)
+                        case "$prog_name" in
+                            node|nodejs|deno|bun) prog_need=0 ;;
+                        esac ;;
+                    -*) [[ ! "$w" =~ $INLINE_FLAG_RE ]] || prog_e=1 ;;
+                    eval)
+                        if [[ "$prog_name" == deno ]]; then
+                            prog_e=1
+                        fi
+                        prog_need=0 ;;
+                    *) prog_need=0 ;;
+                esac
+            fi
+        fi
+        if [[ -n "$tool" ]]; then
+            if (( tool_skip )); then
+                tool_skip=0
+            elif [[ "$tool" == awk ]]; then
+                case "$w" in
+                    -F|-v|-f) tool_skip=1 ;;
+                    -*) ;;
+                    *system*|*'|'*) hook_deny "$msg" ;;
+                esac
+            else
+                case "$w" in
+                    -f|--file) tool_skip=1 ;;
+                    -*) ;;
+                    *)
+                        if _sed_runs "$w"; then
+                            hook_deny "$msg"
+                        fi ;;
+                esac
+            fi
+        fi
+        if (( ! lookup )); then
+            case "$base" in
+                bash|sh|zsh|dash|ksh|mksh|yash|ash|fish|tcsh|csh|busybox|pwsh|powershell)
+                    prog="sh"
+                    prog_name="$base"
+                    prog_need="$cmd_pos" ;;
+                python|python[0-9]*|pypy*|node|nodejs|perl|ruby|deno|bun|php|lua|osascript|Rscript|tclsh|wish)
+                    prog="in"
+                    prog_name="$base"
+                    prog_need="$cmd_pos" ;;
+                awk|gawk|nawk|mawk)
+                    tool="awk" ;;
+                sed|gsed)
+                    tool="sed" ;;
+            esac
+        fi
     fi
-    if (( interp_e )) && [[ "$w" == *git* ]]; then
-        hook_deny "$msg"
-    fi
-    interp_e=0
-    if (( interp )); then
-        case "$w" in
-            -c|-e|-E|--eval|-p|--print) interp_e=1 ;;
-        esac
-    fi
-    case "$base" in
-        bash|sh|zsh|dash|ksh|mksh|fish|busybox) shell=1 ;;
-        python|python[0-9]*|node|nodejs|perl|ruby|deno|bun|php|lua|osascript) interp=1 ;;
-    esac
 
     if (( cfg_value )); then
         cfg_value=0
@@ -198,7 +362,8 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
             -c|--config-env) cfg_value=1 ;;
             --config-env=*) _config_key_ok "${w#--config-env=}" || hook_deny "$msg" ;;
             -c*) _config_key_ok "${w#-c}" || hook_deny "$msg" ;;
-            --exec-path=*) hook_deny "$msg" ;;
+            --exec-path=*|--git-dir|--git-dir=*|--work-tree|--work-tree=*|--namespace|--namespace=*)
+                hook_deny "$msg" ;;
         esac
         git_walk_word "$w"
         if (( ! GW_ACTIVE )); then
@@ -239,16 +404,20 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     *) hook_deny "$msg" ;;
                 esac ;;
             branch|tag)
-                # Listing only. A listing flag may be followed by patterns; any other flag (delete, move, copy,
-                # force, upstream, annotate, sign, message) is denied, and a name with no listing flag creates one.
+                # Listing only. --list and the commit filters put git in list mode, where a name is a pattern;
+                # display flags change nothing, so a name after only those creates a branch or tag. Any other flag
+                # (delete, move, copy, force, upstream, annotate, sign, message) is denied.
                 case "$w" in
-                    --list|-l|-a|--all|-r|--remotes|-v|-vv|--verbose|--show-current|--column|--no-column|\
-                    --color|--no-color|-i|--ignore-case|--omit-empty|--abbrev=*|--no-abbrev|-n|-n[0-9]*|\
-                    --contains=*|--no-contains=*|--merged=*|--no-merged=*|--points-at=*|--sort=*|--format=*|\
-                    --color=*|--column=*)
+                    --list|-l|--contains=*|--no-contains=*|--merged=*|--no-merged=*|--points-at=*)
                         sub_list=1 ;;
-                    --contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format)
+                    --contains|--no-contains|--merged|--no-merged|--points-at)
                         sub_list=1
+                        sub_skip=1 ;;
+                    -a|--all|-r|--remotes|-v|-vv|--verbose|--show-current|--column|--no-column|--color|--no-color|\
+                    -i|--ignore-case|--omit-empty|--abbrev=*|--no-abbrev|-n|-n[0-9]*|--sort=*|--format=*|--color=*|\
+                    --column=*)
+                        ;;
+                    --sort|--format)
                         sub_skip=1 ;;
                     -*) hook_deny "$msg" ;;
                     *) (( sub_list )) || hook_deny "$msg" ;;
@@ -269,5 +438,6 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
         esac
     fi
 done
+end_stage
 
 hook_pass

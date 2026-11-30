@@ -766,13 +766,44 @@ test_analysis_only_stage5_skips_posting() {
 
     # Slice Stage 5 so the assertion cannot be satisfied by text elsewhere in the file.
     local stage5
-    stage5=$(sed -n '/^## Stage 5: Add Inline Comments/,/^## Stage 6:/p' "$skill")
+    stage5=$(sed -n '/^## Stage 5: Prepare the Posting Plan/,/^## Stage 6:/p' "$skill")
 
     if grep -qF 'Under `$ANALYSIS_ONLY = true`, skip this stage entirely' <<<"$stage5"; then
         pass "analysis-only Stage 5: carries skip-posting guard"
     else
         fail "analysis-only Stage 5: carries skip-posting guard" \
             "Stage 5 must open with 'Under \`\$ANALYSIS_ONLY = true\`, skip this stage entirely' — without it an analysis_only run posts inline comments to GitHub before ever reaching Stage 6's suppression clause"
+    fi
+}
+
+# Atomic posting: nothing in Stage 6 posts any way but review-post publish, Class B stays in Stage 6, and
+# self-re-review detection ignores pending drafts.
+test_skill_md_atomic_posting() {
+    local skill="$REPO_ROOT/plugins/code-review-suite/skills/review-gh-pr/SKILL.md" step6 stage5 lit
+    step6=$(sed -n '/^## Stage 6: Submit Review Verdict/,/^## Stage 7/p' "$skill")
+    stage5=$(sed -n '/^## Stage 5: Prepare the Posting Plan/,/^## Stage 6:/p' "$skill")
+    for lit in 'gh pr review' 'pulls/{pr}/comments' 'EOF_COMMENT_BODY'; do
+        if grep -qF -- "$lit" <<<"$step6$stage5"; then
+            fail "atomic posting: Stages 5-6 omit '$lit'" "posting must go through review-post publish only"
+        else
+            pass "atomic posting: Stages 5-6 omit '$lit'"
+        fi
+    done
+    if grep -qF 'review-post publish --repo "$OWNER_REPO" --pr "$ARGUMENTS" --commit "$HEAD_SHA"' <<<"$step6"; then
+        pass "atomic posting: Class C publishes on the analysed commit"
+    else
+        fail "atomic posting: Class C publishes on the analysed commit" "review-post publish call not found in Stage 6"
+    fi
+    if grep -q '^### Class B —' <<<"$step6"; then
+        pass "atomic posting: Class B stays inside Stage 6"
+    else
+        fail "atomic posting: Class B stays inside Stage 6" "Class B heading not found in Stage 6"
+    fi
+    if grep -qF 'Discard any entry whose `state` is `PENDING`' "$skill"; then
+        pass "atomic posting: self-re-review detection discards PENDING reviews"
+    else
+        fail "atomic posting: self-re-review detection discards PENDING reviews" \
+            "a draft left by an interrupted publish carries the marker and would read as a prior review"
     fi
 }
 

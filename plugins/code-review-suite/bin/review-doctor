@@ -198,10 +198,11 @@ rules+=(
     'Read(//private/tmp/claude-*/**)'
 )
 # Only the files the suite writes, all JSON or text: a rule that let the model write any file in
-# the temp dir would let it write a JS file and load it with an ESLint flag.
+# the temp dir would let it write a JS file and load it with an ESLint flag. No rule allows
+# `review-post publish`: posting is outward-facing, so it asks once per review.
 for tmp in //tmp //private/tmp; do
     for name in changed-lines.txt bundle-log.json durable-log-expected.json \
-        housekeeper-files.txt housekeeper-lines.txt; do
+        housekeeper-files.txt housekeeper-lines.txt review-plan.json; do
         rules+=("Edit($tmp/claude-*/$name)")
     done
 done

@@ -274,13 +274,15 @@ test_local_mode_emits_log() {
 }
 
 test_host_documents_file_level_comments() {
-    local path
+    local path stage5 classc
     path="$(_op_cr_dir)/skills/review-gh-pr/SKILL.md"
-    if grep -qF 'subject_type' "$path" && grep -qF 'subjectType' "$path"; then
+    stage5=$(sed -n '/^## Stage 5: Prepare the Posting Plan/,/^## Comment Format Guidelines/p' "$path")
+    classc=$(sed -n '/^### Class C —/,/^## Stage 7/p' "$path")
+    if grep -qF 'subjectType: "file"' <<<"$stage5" && grep -qF 'review-post publish' <<<"$classc"; then
         pass "host documents file-level comment posting: skills/review-gh-pr/SKILL.md"
     else
         fail "host documents file-level comment posting: skills/review-gh-pr/SKILL.md" \
-            "Class C must handle bundle comments with subjectType=file via a gh api subject_type=file call"
+            "Stage 5 must carry subjectType: \"file\" comments into the plan; Class C must publish it with review-post"
     fi
 }
 

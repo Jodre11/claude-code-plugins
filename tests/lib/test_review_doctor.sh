@@ -132,6 +132,17 @@ LIST
     rm -rf "$dir"
 }
 
+# Writing the posting plan is local; publishing it is outward-facing and keeps its prompt.
+test_review_doctor_posting_keeps_its_prompt() {
+    local dir out
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    out=$(_rd_run "$dir")
+    assert_matches '"Edit\(//tmp/claude-\*/review-plan\.json\)"' "$out" "review-doctor: allows writing the posting plan"
+    assert_not_matches 'review-post' "$out" "review-doctor: prints no rule for review-post"
+    rm -rf "$dir"
+}
+
 # git fetch parses options after the remote, so a prefix rule would also admit --upload-pack.
 test_review_doctor_pins_git_fetch_exactly() {
     local dir out

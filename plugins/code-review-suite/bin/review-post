@@ -1,0 +1,444 @@
+#!/usr/bin/env bash
+# GraphQL queries are single-quoted on purpose: their $variables are GraphQL's, not the shell's.
+# shellcheck disable=SC2016
+# review-post — publishes a code-review-suite review to a GitHub pull request whole, or not at all.
+#
+# Posting used to be model-followed prose: one `gh api .../comments` call per comment, published at once, then the
+# verdict after the user confirmed. A failure or a cancel part-way left some comments public and no verdict. This
+# helper builds the review as a GraphQL pending review (visible only to its author), submits it, and deletes it on
+# any failure, so nothing is public until the whole review is.
+#
+# Usage:
+#   review-post publish --repo <owner/name> --pr <n> --commit <40-hex> \
+#       --event APPROVE|REQUEST_CHANGES|COMMENT --plan <path>
+#
+# The plan file:
+#   { "body": "<bundle.bodyText>",
+#     "comments": [ {"path":"...","line":12,"side":"RIGHT","body":"..."},
+#                   {"path":"...","subjectType":"file","body":"..."} ],
+#     "replies":  [ {"inReplyTo":123456789,"body":"..."} ] }
+# `comments` and `replies` may be absent. `inReplyTo` is the databaseId of any comment in the thread replied to.
+#
+# Steps:
+#   1. Clear the way: the viewer's pending review on the pull request is deleted when its body carries the review
+#      marker (a publish killed part-way left it) and reported as `cleared`; any other pending review is the user's
+#      own draft, and publish exits 2 with {"error":"pending_review_exists"} without writing.
+#   2. Create the pending review (addPullRequestReview: commitOID, body).
+#   3. Each line comment as a LINE thread; one GitHub refuses is retried once as a FILE thread on the same path
+#      (`demoted`), and if that is refused too it is `unanchored`.
+#   4. Each file comment as a FILE thread; a refusal is `unanchored`.
+#   5. Each reply into its thread (found by paging every reviewThreads page and every thread's comments); a reply
+#      whose thread is not found, or that GitHub refuses, is `skippedReplies`. A reply never becomes a new thread.
+#   6. Unanchored comments go into a `### Not anchored` section inserted before the body's review marker
+#      (updatePullRequestReview), cut at the last whole entry with `…and N more` if the body would pass
+#      BODY_LIMIT characters. This is the only change ever made to the body. If not even the section's header fits,
+#      the body is left alone and `unanchored` carries each comment's body, with `unanchoredInBody: false`.
+#   7. Submit (submitPullRequestReview with the event).
+#
+# GitHub's answers, probed on a scratch pull request on 2026-11-30:
+#   - a thread GitHub will not anchor (a line outside the diff, a path not in the pull request) is HTTP 200 with
+#     `"thread": null` and no `errors`; that, and only that, is a per-comment refusal for a thread;
+#   - a reply to a thread that does not resolve is an `errors[]` entry of type NOT_FOUND; a reply error of type
+#     NOT_FOUND, UNPROCESSABLE or FORBIDDEN is a per-reply refusal;
+#   - a second pending review is UNPROCESSABLE "User can only have one pending review per pull request";
+#   - the body limit is reported as "maximum is 65536 characters";
+#   - APPROVE on one's own pull request is UNPROCESSABLE, and the review stays PENDING;
+#   - deleting a review that is already gone is NOT_FOUND.
+# `gh api` exits 1 on any GraphQL error but still prints the response, so every call's output is read, never its
+# exit status alone.
+#
+# Every other failure (authentication, network, an unexpected error, a refused submit) deletes the pending review
+# and exits 2 with GitHub's message. A submit that errors is first checked: a review whose state is no longer
+# PENDING was submitted, and counts as success. When neither the submit nor that state read gets an answer, the
+# review may already be public: publish leaves it, exits 2 with {"error":"submit_unknown","review":<id>} and does not
+# delete, so a retry cannot post it twice. A failed delete is reported as `draftRemains: true`; the next publish
+# clears it. After any other failure, re-running the same command is safe.
+#
+# A secondary-rate-limit response (HTTP 403 or 429 whose body names the secondary rate limit) is retried after its
+# Retry-After header, or 60 seconds without one, at most three times per call.
+#
+# Exit status: 0 published; 1 usage or plan error, before any GitHub call; 2 a GitHub failure reported in the JSON.
+# Stdout is always one JSON object.
+#
+# Test seam: REVIEW_POST_SLEEP names the command used to wait (default `sleep`). It is an environment variable, not
+# a flag, so no permission rule for this command can reach it.
+set -euo pipefail
+
+readonly MARKER='<!-- code-review-suite -->'
+readonly BODY_LIMIT=65536
+readonly RATE_RETRIES=3
+readonly RATE_DEFAULT_WAIT=60
+
+# Response of the last _gql call.
+RESP_STATUS=''
+RESP_HEADERS=''
+RESP_BODY=''
+RESP_STDERR=''
+
+REVIEW_ID=''
+
+_usage() {
+    jq -n --arg m "$1" '{error: "usage", message: $m}' 2>/dev/null || printf '{"error":"usage"}\n'
+    echo "review-post: $1" >&2
+    exit 1
+}
+
+# _gql <request-json>: sends one GraphQL request, retrying a secondary rate limit. Sets RESP_*. Returns 0 when an
+# HTTP 200 response with a JSON body came back (GraphQL errors included), 1 otherwise.
+_gql() {
+    local request="$1" out attempt=0 wait
+    while :; do
+        out=$(printf '%s' "$request" | gh api graphql --include --input - 2>"$TMP_DIR/stderr") || true
+        RESP_STDERR=$(cat "$TMP_DIR/stderr")
+        # gh ends header lines with CRLF; the headers end at the first blank line.
+        if [[ "$out" == *$'\r\n\r\n'* ]]; then
+            RESP_HEADERS="${out%%$'\r\n\r\n'*}"
+            RESP_BODY="${out#*$'\r\n\r\n'}"
+        elif [[ "$out" == *$'\n\n'* ]]; then
+            RESP_HEADERS="${out%%$'\n\n'*}"
+            RESP_BODY="${out#*$'\n\n'}"
+        else
+            RESP_STATUS='' RESP_HEADERS='' RESP_BODY=''
+            return 1
+        fi
+        RESP_HEADERS="${RESP_HEADERS//$'\r'/}"
+        read -r _ RESP_STATUS _ <<<"${RESP_HEADERS%%$'\n'*}"
+        if [[ "$RESP_STATUS" == "403" || "$RESP_STATUS" == "429" ]] \
+            && grep -qi 'secondary rate limit' <<<"$RESP_BODY" \
+            && (( attempt < RATE_RETRIES )); then
+            attempt=$((attempt + 1))
+            wait=$(awk -F': *' 'tolower($1) == "retry-after" {gsub(/\r/, "", $2); print $2; exit}' <<<"$RESP_HEADERS")
+            [[ "$wait" =~ ^[0-9]+$ ]] || wait=$RATE_DEFAULT_WAIT
+            "${REVIEW_POST_SLEEP:-sleep}" "$wait"
+            continue
+        fi
+        [[ "$RESP_STATUS" == "200" ]] && printf '%s' "$RESP_BODY" | jq -e 'type == "object"' >/dev/null 2>&1
+        return
+    done
+}
+
+# _errmsg: the first GraphQL error message of the last response, or a transport description.
+_errmsg() {
+    if [[ -n "$RESP_BODY" ]] && printf '%s' "$RESP_BODY" | jq -e '.errors[0]' >/dev/null 2>&1; then
+        printf '%s' "$RESP_BODY" | jq -r '.errors[0].message'
+    elif [[ -n "$RESP_STATUS" ]]; then
+        printf 'HTTP %s' "$RESP_STATUS"
+    else
+        printf '%s' "${RESP_STDERR:-no response from gh}"
+    fi
+}
+
+# _has_errors: true when the last response carries GraphQL errors.
+_has_errors() {
+    printf '%s' "$RESP_BODY" | jq -e '(.errors // []) | length > 0' >/dev/null
+}
+
+_request() {
+    # _request <query> <variables-json>
+    jq -cn --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}'
+}
+
+# _delete_review <id>: 0 when the review is gone afterwards (deleted now, or already gone), 1 otherwise.
+_delete_review() {
+    local q='mutation($id:ID!){ deletePullRequestReview(input:{pullRequestReviewId:$id}){ pullRequestReview{ id } } }'
+    if ! _gql "$(_request "$q" "$(jq -cn --arg id "$1" '{id: $id}')")"; then
+        return 1
+    fi
+    if _has_errors; then
+        printf '%s' "$RESP_BODY" | jq -e '.errors | all(.type == "NOT_FOUND")' >/dev/null
+        return
+    fi
+    return 0
+}
+
+# _fail <stage>: deletes the pending review (if any) and exits 2 with GitHub's message.
+_fail() {
+    local stage="$1" msg remains=false
+    msg=$(_errmsg)
+    if [[ -n "$REVIEW_ID" ]] && ! _delete_review "$REVIEW_ID"; then
+        remains=true
+    fi
+    jq -n --arg s "$stage" --arg m "$msg" --argjson r "$remains" \
+        '{error: "github", stage: $s, message: $m, draftRemains: $r}'
+    exit 2
+}
+
+_validate_plan() {
+    jq -e '
+        def posint: type == "number" and . == floor and . > 0;
+        def text: type == "string" and length > 0;
+        type == "object"
+        and (.body | text)
+        and ((.comments // []) | type == "array" and all(.[];
+            type == "object" and (.path | text) and (.body | text)
+            and (
+                (has("line") and (.line | posint) and (.side == "LEFT" or .side == "RIGHT")
+                    and (has("subjectType") | not))
+                or (.subjectType == "file" and (has("line") | not) and (has("side") | not))
+            )))
+        and ((.replies // []) | type == "array" and all(.[];
+            type == "object" and (.inReplyTo | posint) and (.body | text)))
+    ' "$1" >/dev/null 2>&1
+}
+
+# _thread_map: sets THREAD_MAP to a JSON object mapping each comment databaseId (as a string) to its thread node
+# ID, paging every reviewThreads page and every thread's comments.
+_thread_map() {
+    local map='{}' cursor='null' page more q_threads q_comments tid ccursor
+    q_threads='query($o:String!,$n:String!,$pr:Int!,$after:String){
+        repository(owner:$o,name:$n){ pullRequest(number:$pr){
+        reviewThreads(first:100, after:$after){ pageInfo{ hasNextPage endCursor }
+          nodes{ id comments(first:100){ pageInfo{ hasNextPage endCursor } nodes{ databaseId } } } } } } }'
+    q_comments='query($id:ID!,$after:String){ node(id:$id){ ... on PullRequestReviewThread{
+        comments(first:100, after:$after){ pageInfo{ hasNextPage endCursor } nodes{ databaseId } } } } }'
+    while :; do
+        _gql "$(_request "$q_threads" "$(jq -cn --arg o "$OWNER" --arg n "$NAME" --argjson pr "$PR" \
+            --argjson after "$cursor" '{o: $o, n: $n, pr: $pr, after: $after}')")" || _fail threads
+        _has_errors && _fail threads
+        page=$(printf '%s' "$RESP_BODY" | jq -c '.data.repository.pullRequest.reviewThreads')
+        map=$(jq -cn --argjson m "$map" --argjson p "$page" \
+            '$m + ([$p.nodes[] | .id as $t | .comments.nodes[] | {key: (.databaseId | tostring), value: $t}]
+                   | from_entries)')
+        # Threads with more than 100 comments: page their comments.
+        while IFS=$'\t' read -r tid ccursor; do
+            [[ -n "$tid" ]] || continue
+            while [[ -n "$ccursor" ]]; do
+                _gql "$(_request "$q_comments" "$(jq -cn --arg id "$tid" --arg after "$ccursor" \
+                    '{id: $id, after: $after}')")" || _fail threads
+                _has_errors && _fail threads
+                map=$(printf '%s' "$RESP_BODY" | jq -c --argjson m "$map" --arg t "$tid" \
+                    '$m + ([.data.node.comments.nodes[] | {key: (.databaseId | tostring), value: $t}] | from_entries)')
+                ccursor=$(printf '%s' "$RESP_BODY" | jq -r \
+                    '.data.node.comments.pageInfo | if .hasNextPage then .endCursor else "" end')
+            done
+        done < <(printf '%s' "$page" | jq -r \
+            '.nodes[] | select(.comments.pageInfo.hasNextPage) | [.id, .comments.pageInfo.endCursor] | @tsv')
+        more=$(printf '%s' "$page" | jq -r '.pageInfo.hasNextPage')
+        [[ "$more" == "true" ]] || break
+        cursor=$(printf '%s' "$page" | jq -c '.pageInfo.endCursor')
+    done
+    THREAD_MAP="$map"
+}
+
+# _add_thread <path> <line|null> <side|null> <LINE|FILE> <body>: 0 anchored, 1 refused; a hard error exits.
+_add_thread() {
+    local q vars
+    q='mutation($r:ID!,$p:String!,$l:Int,$s:DiffSide,$t:PullRequestReviewThreadSubjectType,$b:String!){
+        addPullRequestReviewThread(input:{pullRequestReviewId:$r,path:$p,line:$l,side:$s,subjectType:$t,body:$b}){
+          thread{ id } } }'
+    vars=$(jq -cn --arg r "$REVIEW_ID" --arg p "$1" --argjson l "$2" --argjson s "$3" --arg t "$4" --arg b "$5" \
+        '{r: $r, p: $p, l: $l, s: $s, t: $t, b: $b}')
+    _gql "$(_request "$q" "$vars")" || _fail thread
+    _has_errors && _fail thread
+    printf '%s' "$RESP_BODY" | jq -e '.data.addPullRequestReviewThread.thread.id' >/dev/null
+}
+
+# _not_anchored_body <body> <unanchored-json>: prints {body, inBody}: the body with the Not anchored section inserted
+# before the marker, or the body unchanged with inBody false when not even the section's header and its "…and N more"
+# would fit within BODY_LIMIT (the unanchored comments are then reported in the JSON only).
+_not_anchored_body() {
+    jq -cn --arg body "$1" --argjson u "$2" --arg marker "$MARKER" --argjson limit "$BODY_LIMIT" '
+        def strip_marker:
+            if endswith($marker) then .[0:(length - ($marker | length))] | sub("\\s+$"; "") else . end;
+        def more($k): if $k > 0 then "\n\n…and \($k) more" else "" end;
+        (if ($body | endswith($marker)) then "\n\n" + $marker else "" end) as $tail
+        | [$u[] | "#### `" + .path + "`\n\n" + (.body | strip_marker)] as $entries
+        | ($entries | length) as $n
+        | (($body | strip_marker) + "\n\n### Not anchored") as $head
+        | if (($head + more($n) + $tail) | length) > $limit then {body: $body, inBody: false}
+          else
+            # Keep entries while the body, the entry, the "…and N more" for the rest and the marker still fit.
+            reduce range(0; $n) as $i ({text: $head, kept: 0, full: false};
+                if .full then .
+                elif ((.text + "\n\n" + $entries[$i] + more($n - $i - 1) + $tail) | length) <= $limit
+                then .text += "\n\n" + $entries[$i] | .kept += 1
+                else .full = true end)
+            | {body: (.text + more($n - .kept) + $tail), inBody: true}
+          end
+    '
+}
+
+cmd_publish() {
+    local repo='' plan='' event='' commit=''
+    PR=''
+    while (( $# )); do
+        case "$1" in
+            --repo) repo="${2-}"; shift 2 || _usage "--repo needs a value" ;;
+            --pr) PR="${2-}"; shift 2 || _usage "--pr needs a value" ;;
+            --commit) commit="${2-}"; shift 2 || _usage "--commit needs a value" ;;
+            --event) event="${2-}"; shift 2 || _usage "--event needs a value" ;;
+            --plan) plan="${2-}"; shift 2 || _usage "--plan needs a value" ;;
+            *) _usage "unknown argument: $1" ;;
+        esac
+    done
+    [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || _usage "--repo must be owner/name"
+    [[ "$PR" =~ ^[1-9][0-9]*$ ]] || _usage "--pr must be a pull request number"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || _usage "--commit must be a 40-character hex sha"
+    [[ "$event" =~ ^(APPROVE|REQUEST_CHANGES|COMMENT)$ ]] \
+        || _usage "--event must be APPROVE, REQUEST_CHANGES or COMMENT"
+    [[ -f "$plan" ]] || _usage "--plan file not found: $plan"
+    _validate_plan "$plan" || _usage "invalid plan: $plan"
+    OWNER="${repo%%/*}"
+    NAME="${repo#*/}"
+
+    TMP_DIR=$(mktemp -d)
+    trap 'rm -rf "$TMP_DIR"' EXIT
+
+    local q body pr_id pending cleared='null' n i c path line side demoted='[]' unanchored='[]'
+    local threads=0 replies=0 skipped='[]' map reply_id tid new_body state url vars in_body=true submit_answered
+    body=$(jq -r '.body' "$plan")
+    # The marker is how a later run recognises a draft this one leaves behind; bundle.bodyText always ends with it.
+    [[ "$body" == *"$MARKER"* ]] || body="$body"$'\n\n'"$MARKER"
+
+    # 1. Clear the way.
+    q='query($o:String!,$n:String!,$pr:Int!){ repository(owner:$o,name:$n){ pullRequest(number:$pr){ id
+        reviews(states: PENDING, first: 100){ nodes{ id body viewerDidAuthor } } } } }'
+    _gql "$(_request "$q" "$(jq -cn --arg o "$OWNER" --arg n "$NAME" --argjson pr "$PR" '{o: $o, n: $n, pr: $pr}')")" \
+        || _fail preflight
+    _has_errors && _fail preflight
+    pr_id=$(printf '%s' "$RESP_BODY" | jq -r '.data.repository.pullRequest.id')
+    pending=$(printf '%s' "$RESP_BODY" \
+        | jq -c '[.data.repository.pullRequest.reviews.nodes[] | select(.viewerDidAuthor)]')
+    if printf '%s' "$pending" | jq -e --arg m "$MARKER" 'any(.[]; .body | contains($m) | not)' >/dev/null; then
+        jq -n '{error: "pending_review_exists"}'
+        exit 2
+    fi
+    while IFS= read -r i; do
+        [[ -n "$i" ]] || continue
+        _delete_review "$i" || _fail preflight
+        cleared=$(jq -cn --arg id "$i" '$id')
+    done < <(printf '%s' "$pending" | jq -r '.[].id')
+
+    # 2. Create.
+    q='mutation($pr:ID!,$c:GitObjectID!,$b:String!){
+        addPullRequestReview(input:{pullRequestId:$pr,commitOID:$c,body:$b}){ pullRequestReview{ id } } }'
+    _gql "$(_request "$q" "$(jq -cn --arg pr "$pr_id" --arg c "$commit" --arg b "$body" '{pr: $pr, c: $c, b: $b}')")" \
+        || _fail create
+    if _has_errors; then
+        if printf '%s' "$RESP_BODY" \
+            | jq -e 'any(.errors[]; .message | test("one pending review"; "i"))' >/dev/null; then
+            jq -n '{error: "pending_review_exists"}'
+            exit 2
+        fi
+        _fail create
+    fi
+    REVIEW_ID=$(printf '%s' "$RESP_BODY" | jq -r '.data.addPullRequestReview.pullRequestReview.id // empty')
+    [[ -n "$REVIEW_ID" ]] || _fail create
+
+    # 3–4. Comments, in plan order.
+    n=$(jq '(.comments // []) | length' "$plan")
+    for (( i = 0; i < n; i++ )); do
+        c=$(jq -c --argjson i "$i" '.comments[$i]' "$plan")
+        path=$(printf '%s' "$c" | jq -r '.path')
+        if printf '%s' "$c" | jq -e 'has("line")' >/dev/null; then
+            line=$(printf '%s' "$c" | jq '.line')
+            side=$(printf '%s' "$c" | jq '.side')
+            if _add_thread "$path" "$line" "$side" LINE "$(printf '%s' "$c" | jq -r '.body')"; then
+                threads=$((threads + 1))
+                continue
+            fi
+            if _add_thread "$path" null null FILE "$(printf '%s' "$c" | jq -r '.body')"; then
+                threads=$((threads + 1))
+                demoted=$(jq -cn --argjson d "$demoted" --arg p "$path" --argjson l "$line" \
+                    '$d + [{path: $p, line: $l}]')
+                continue
+            fi
+        elif _add_thread "$path" null null FILE "$(printf '%s' "$c" | jq -r '.body')"; then
+            threads=$((threads + 1))
+            continue
+        fi
+        unanchored=$(jq -cn --argjson u "$unanchored" --argjson c "$c" '$u + [{path: $c.path, body: $c.body}]')
+    done
+
+    # 5. Replies.
+    n=$(jq '(.replies // []) | length' "$plan")
+    if (( n > 0 )); then
+        _thread_map
+        map="$THREAD_MAP"
+        q='mutation($r:ID!,$t:ID!,$b:String!){ addPullRequestReviewThreadReply(input:{
+            pullRequestReviewId:$r,pullRequestReviewThreadId:$t,body:$b}){ comment{ id } } }'
+        for (( i = 0; i < n; i++ )); do
+            c=$(jq -c --argjson i "$i" '.replies[$i]' "$plan")
+            reply_id=$(printf '%s' "$c" | jq -r '.inReplyTo')
+            tid=$(jq -rn --argjson m "$map" --arg k "$reply_id" '$m[$k] // ""')
+            if [[ -z "$tid" ]]; then
+                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" \
+                    '$s + [{inReplyTo: $r, reason: "thread not found"}]')
+                continue
+            fi
+            vars=$(printf '%s' "$c" | jq -c --arg r "$REVIEW_ID" --arg t "$tid" '{r: $r, t: $t, b: .body}')
+            _gql "$(_request "$q" "$vars")" || _fail reply
+            if _has_errors; then
+                printf '%s' "$RESP_BODY" | jq -e \
+                    '.errors | all(.type == "NOT_FOUND" or .type == "UNPROCESSABLE" or .type == "FORBIDDEN")' \
+                    >/dev/null || _fail reply
+                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" --arg m "$(_errmsg)" \
+                    '$s + [{inReplyTo: $r, reason: $m}]')
+                continue
+            fi
+            replies=$((replies + 1))
+        done
+    fi
+
+    # 6. Not anchored.
+    if [[ "$unanchored" != '[]' ]]; then
+        new_body=$(_not_anchored_body "$body" "$unanchored")
+        in_body=$(printf '%s' "$new_body" | jq '.inBody')
+        new_body=$(printf '%s' "$new_body" | jq -r '.body')
+        if [[ "$in_body" == true ]]; then
+            q='mutation($r:ID!,$b:String!){ updatePullRequestReview(input:{pullRequestReviewId:$r,body:$b}){
+                pullRequestReview{ id } } }'
+            _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg b "$new_body" '{r: $r, b: $b}')")" \
+                || _fail update
+            _has_errors && _fail update
+        fi
+    fi
+
+    # 7. Submit.
+    q='mutation($r:ID!,$e:PullRequestReviewEvent!){ submitPullRequestReview(input:{pullRequestReviewId:$r,event:$e}){
+        pullRequestReview{ url } } }'
+    submit_answered=true
+    _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg e "$event" '{r: $r, e: $e}')")" || submit_answered=false
+    if [[ "$submit_answered" == true ]] && ! _has_errors; then
+        url=$(printf '%s' "$RESP_BODY" | jq -r '.data.submitPullRequestReview.pullRequestReview.url')
+    else
+        # GitHub may have submitted the review even though the call failed: read its state before cleaning up.
+        local saved_status="$RESP_STATUS" saved_body="$RESP_BODY" saved_stderr="$RESP_STDERR" msg
+        q='query($r:ID!){ node(id:$r){ ... on PullRequestReview{ state url } } }'
+        if _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" '{r: $r}')")" && ! _has_errors; then
+            state=$(printf '%s' "$RESP_BODY" | jq -r '.data.node.state // ""')
+        else
+            state=''
+        fi
+        if [[ -n "$state" && "$state" != "PENDING" ]]; then
+            url=$(printf '%s' "$RESP_BODY" | jq -r '.data.node.url')
+        else
+            RESP_STATUS="$saved_status" RESP_BODY="$saved_body" RESP_STDERR="$saved_stderr"
+            if [[ "$submit_answered" == false && -z "$state" ]]; then
+                # Neither the submit nor the state read answered: the review may be public. Deleting or retrying
+                # could post it twice, so leave it and say so.
+                msg=$(_errmsg)
+                jq -n --arg m "$msg" --arg r "$REVIEW_ID" '{error: "submit_unknown", message: $m, review: $r}'
+                exit 2
+            fi
+            _fail submit
+        fi
+    fi
+
+    jq -n --arg url "$url" --argjson t "$threads" --argjson r "$replies" --argjson d "$demoted" \
+        --argjson u "$unanchored" --argjson s "$skipped" --argjson c "$cleared" --argjson ib "$in_body" \
+        '{url: $url, threads: $t, replies: $r, demoted: $d,
+          unanchored: (if $ib then [$u[] | {path}] else $u end), unanchoredInBody: $ib, skippedReplies: $s,
+          cleared: $c}'
+}
+
+if ! command -v jq >/dev/null 2>&1; then
+    echo '{"error":"usage","message":"jq is required"}'
+    echo "review-post: jq is required" >&2
+    exit 1
+fi
+
+case "${1-}" in
+    publish) shift; cmd_publish "$@" ;;
+    *) _usage "usage: review-post publish --repo <owner/name> --pr <n> --commit <sha> --event <event> --plan <path>" ;;
+esac

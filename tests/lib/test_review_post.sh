@@ -107,6 +107,7 @@ test_rp_rejects_bad_plans_before_any_call() {
         '{"body":"b","comments":[{"line":1,"side":"RIGHT","body":"x"}]}'
         '{"body":"b","comments":[{"path":"a","subjectType":"file","side":"RIGHT","body":"x"}]}'
         '{"body":"b","replies":[{"inReplyTo":"12","body":"x"}]}'
+        '{"body":"b","replies":[{"inReplyTo":12,"body":"x","fallback":{"path":"a","line":1,"body":"x"}}]}'
     )
     bad=0
     for p in "${plans[@]}"; do
@@ -408,4 +409,108 @@ test_rp_missing_review_id_fails_at_create() {
     assert_equals '2|create|2' "$RP_RC|$(jq -r '.stage' <<<"$RP_OUT")|$(_rp_calls "$d")" \
         "review-post: a create that returns no review id fails there, before any thread call"
     rm -rf "$d"
+}
+
+test_rp_reply_fallback_on_resolved_or_missing_thread() {
+    local d plan resolved
+    d=$(_rp_setup)
+    plan=$(_rp_plan "$d" '{"body":"B","replies":[
+        {"inReplyTo":10,"body":"r1","fallback":{"path":"a.py","line":4,"side":"RIGHT","body":"f1"}},
+        {"inReplyTo":20,"body":"r2","fallback":{"path":"b.py","subjectType":"file","body":"f2"}},
+        {"inReplyTo":30,"body":"r3"},
+        {"inReplyTo":40,"body":"r4"}]}')
+    resolved=$(_rp_thread T1 '[10]' | jq -c '.isResolved = true')
+    _rp_add "$d" "$(_rp_preflight)"
+    _rp_add "$d" "$_rp_created"
+    _rp_add "$d" "$(_rp_threads_page "[$resolved,$(_rp_thread T3 '[30]' | jq -c '.isResolved = true'),
+        $(_rp_thread T4 '[40]')]")"
+    _rp_add "$d" "$_rp_thread_ok"
+    _rp_add "$d" "$_rp_thread_ok"
+    _rp_add "$d" "$_rp_reply_ok"
+    _rp_add "$d" "$_rp_submit_ok"
+    _rp_run "$d" "$plan"
+    assert_equals 0 "$RP_RC" "review-post: a fallback run exits 0"
+    assert_equals 'LINE|4|f1|FILE|f2|T4' \
+        "$(_rp_req "$d" 4 '.variables.t')|$(_rp_req "$d" 4 '.variables.l')|$(_rp_req "$d" 4 '.variables.b')|$(
+            _rp_req "$d" 5 '.variables.t')|$(_rp_req "$d" 5 '.variables.b')|$(_rp_req "$d" 6 '.variables.t')" \
+        "review-post: a reply into a resolved or missing thread posts its fallback down the ladder"
+    assert_equals '2|1|[10,20]|["thread resolved","thread not found"]|[30]|["thread resolved"]' \
+        "$(jq -r '[.threads, .replies, [.replyFallbacks[].inReplyTo], [.replyFallbacks[].reason],
+            [.skippedReplies[].inReplyTo], [.skippedReplies[].reason]] | map(tojson) | join("|")' <<<"$RP_OUT")" \
+        "review-post: fallbacks are reported apart; a reply without one is skipped with its reason"
+    rm -rf "$d"
+}
+
+# _rp_threads_run <dir>: runs `threads`; sets RP_OUT and RP_RC.
+_rp_threads_run() {
+    RP_RC=0
+    RP_OUT=$(RP_STUB_DIR="$1" REVIEW_POST_SLEEP="$1/bin/sleeprec" PATH="$1/bin:$PATH" "$(_rp_bin)" threads \
+        --repo o/r --pr 7 2>/dev/null) || RP_RC=$?
+}
+
+# _rp_full_thread <id> <resolved> <outdated> <subjectType> <line> <comments-json> [more]: one reviewThreads node as
+# `threads` queries it; comments are [{id, mine, body, author}].
+_rp_full_thread() {
+    jq -cn --arg id "$1" --argjson r "$2" --argjson o "$3" --arg st "$4" --argjson l "$5" --argjson c "$6" \
+        --argjson more "${7:-false}" \
+        '{id: $id, isResolved: $r, isOutdated: $o, path: "a.py", line: $l, subjectType: $st, viewerCanResolve: true,
+          comments: {pageInfo: {hasNextPage: $more},
+            nodes: [$c[] | {databaseId: .id, viewerDidAuthor: .mine, body: .body, author: {login: .author}}]}}'
+}
+
+# _rp_comments <rootId> <mine> <body>: a root comment and one reply from another author.
+_rp_comments() {
+    jq -cn --argjson id "$1" --argjson mine "$2" --arg body "$3" \
+        '[{id: $id, mine: $mine, body: $body, author: "me"}, {id: ($id + 1), mine: false, body: "why?", author: "dev"}]'
+}
+
+test_rp_threads_filters_and_parses() {
+    local d m b ca cb cc
+    d=$(_rp_setup)
+    m="$_RP_MARKER"
+    b='<!-- code-review-suite:blocking -->'
+    ca=$(_rp_comments 100 true "**Suggestion** — x"$'\n\n'"$b"$'\n\n'"$m")
+    cb=$(_rp_comments 200 true "**Important**"$'\n\n'"legacy"$'\n\n'"$m")
+    cc=$(_rp_comments 300 true "**Critical** — not blocking (x)"$'\n\n'"$m")
+    _rp_add "$d" "$(_rp_threads_page "[
+        $(_rp_full_thread A false false LINE 12 "$ca"),
+        $(_rp_full_thread B false true LINE 9 "$cb" true),
+        $(_rp_full_thread C false false FILE null "$cc")
+        ]" c1)"
+    _rp_add "$d" "$(_rp_threads_page "[
+        $(_rp_full_thread D true false LINE 3 "$(_rp_comments 400 true "**Important**"$'\n\n'"$m")"),
+        $(_rp_full_thread E false false LINE 3 "$(_rp_comments 500 false "**Important**"$'\n\n'"$m")"),
+        $(_rp_full_thread F false false LINE 3 "$(_rp_comments 600 true "**Important** no marker")"),
+        $(_rp_full_thread G false false LINE 5 "$(_rp_comments 700 true "plain"$'\n\n'"$m")")
+        ]")"
+    _rp_threads_run "$d"
+    assert_equals 0 "$RP_RC" "review-post threads: exits 0"
+    assert_equals 'c1' "$(_rp_req "$d" 2 '.variables.after')" "review-post threads: pages every reviewThreads page"
+    assert_equals 'A,B,C,G' "$(jq -r 'map(.id) | join(",")' <<<"$RP_OUT")" \
+        "review-post threads: drops resolved, other authors' and unmarked threads"
+    assert_equals 'A:Suggestion:true:12|B:Important:true:null|C:Critical:false:null|G:null:false:5' \
+        "$(jq -r 'map("\(.id):\(.severity):\(.blocking):\(.line)") | join("|")' <<<"$RP_OUT")" \
+        "review-post threads: severity, blocking (marker or legacy first line) and line"
+    assert_equals '100|1|dev:why?|true|false' \
+        "$(jq -r '"\(.[0].rootId)|\(.[0].replies | length)|\(.[0].replies[0].author):\(.[0].replies[0].body)|\(
+            .[1].repliesTruncated)|\(.[0].repliesTruncated)"' <<<"$RP_OUT")" \
+        "review-post threads: root id, replies and truncation flag"
+    rm -rf "$d"
+}
+
+test_rp_threads_cuts_bodies_and_fails_on_github_error() {
+    local d d2 long
+    d=$(_rp_setup)
+    long=$(printf 'x%.0s' {1..2500})
+    _rp_add "$d" "$(_rp_threads_page "[$(_rp_full_thread A false false LINE 1 "$(jq -cn --arg b "$long$_RP_MARKER" \
+        '[{id: 1, mine: true, body: $b, author: "me"}, {id: 2, mine: false, body: $b, author: "dev"}]')")]")"
+    _rp_threads_run "$d"
+    assert_equals '2000|1000' "$(jq -r '"\(.[0].body | length)|\(.[0].replies[0].body | length)"' <<<"$RP_OUT")" \
+        "review-post threads: body cut to 2000, replies to 1000"
+    d2=$(_rp_setup)
+    _rp_add "$d2" "$(_rp_error FORBIDDEN 'no access')"
+    _rp_threads_run "$d2"
+    assert_equals '2|github|threads|no access' "$RP_RC|$(jq -r '"\(.error)|\(.stage)|\(.message)"' <<<"$RP_OUT")" \
+        "review-post threads: a GitHub error exits 2 with the message"
+    rm -rf "$d" "$d2"
 }

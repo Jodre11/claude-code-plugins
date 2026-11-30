@@ -903,7 +903,8 @@ test_thin_core_rereview_judges() {
               $(_tc_thread T3 301 lib/a.py null FILE false)]"
     judges=$(_tc_judges "$(_tc_votes 'T1:fixed T2:fixed T3:fixed')" "$(_tc_votes 'T1:fixed T2:open T3:fixed')" \
         "$(_tc_votes 'T1:fixed T2:fixed')")
-    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    out=$(_tc_run "$(_tc_rr_args '"Changed lines:\nstats.py: 15-20\nlib/a.py: 2\n"' "$threads")" \
+        "$(_tc_native_text '[]')" "$judges")
     body=$(echo "$out" | jq -r '.bundle.bodyText')
     assert_equals '3|3' "$(_tc_judge_count "$out")|$(echo "$out" | jq -r \
         '[.dispatches[] | select(.label | startswith("thread-judge")) | .prompt] | unique | length')" \
@@ -934,4 +935,18 @@ test_thin_core_rereview_tally_failed_seat() {
     out=$(_tc_call tallyJudges "[[\"A\",\"B\"],[$seat,null,$seat]]")
     assert_equals 'unclear|unclear|null' "$(echo "$out" | jq -r '"\(.A.status)|\(.B.status)|\(.A.votes[1])"')" \
         "rereview: a failed seat makes every thread unclear"
+}
+
+test_thin_core_rereview_unchanged_file_not_judged() {
+    local threads judges out
+    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 lib/a.py 2 LINE true)]"
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed T2:fixed')" "$(_tc_votes 'T1:fixed T2:fixed')" \
+        "$(_tc_votes 'T1:fixed T2:fixed')")
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    assert_matches '"id":"T1"' "$(_tc_judge_prompt "$out")" "rereview: a thread on a changed file is judged"
+    assert_not_matches '"id":"T2"' "$(_tc_judge_prompt "$out")" "rereview: a thread on an unchanged file is not judged"
+    assert_equals 'fixed|open|true|1|REQUEST_CHANGES' \
+        "$(echo "$out" | jq -r '"\(.bundle.log.rereview.verdicts | "\(.T1.status)|\(.T2.status)|\(.T2.unchanged)")|\(
+            .bundle.rereview.carriedBlockers)|\(.bundle.verdict)"')" \
+        "rereview: an unchanged file's blocking thread stays open and blocks, whatever the judges would say"
 }

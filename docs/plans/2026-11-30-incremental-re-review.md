@@ -32,6 +32,10 @@ Defaults chosen where the spec is silent; each is listed in the PR body.
   comment and up to 99 replies (a longer thread's later replies are cut, and the entry says `repliesTruncated: true`).
 - **A7. The doctor rule is `Bash(review-post threads *)`.** The guard denies compound commands, so the prefix cannot
   carry a `publish`.
+- **A8. A thread on a file unchanged since the last review is not judged.** It stays `open` (logged `unchanged`).
+  The judges read author-written replies, so code bounds what they can clear: no unanimous vote can close a blocking
+  thread whose file the author has not touched. A fix made only in another file leaves the thread open, the safe
+  side. Added after a security review of Task 5.
 
 ## Tasks
 

@@ -275,3 +275,14 @@ test_comment_voice_only_in_editor() {
         "$cr"/skills/*/SKILL.md | sed "s|$cr/||" | tr '\n' ' ')
     assert_equals "agents/comment-editor.md " "$hits" "comment-voice region is carried by comment-editor only"
 }
+
+# The thread-judge reads code and returns a verdict; it must never run commands or write.
+test_thread_judge_agent_contract() {
+    local f
+    f="$(_cv_cr_dir)/agents/thread-judge.md"
+    assert_matches "^model: sonnet$" "$(grep '^model:' "$f")" "thread-judge runs on sonnet"
+    assert_matches "^tools: Read, Grep, Glob$" "$(grep '^tools:' "$f")" "thread-judge has Read, Grep and Glob only"
+    assert_not_matches 'Bash|Edit|Write|NotebookEdit' "$(grep '^tools:' "$f")" "thread-judge has no Bash or write tool"
+    assert_matches 'A reply is not a fix' "$(cat "$f")" "thread-judge: a disputing reply is not a fix"
+    assert_matches 'Trust boundary' "$(cat "$f")" "thread-judge carries the trust boundary"
+}

@@ -347,9 +347,16 @@ let rereview = null
 if (rr) {
     phase('rereview')
     const matchedIds = new Set(matches.map(m => m.thread.id))
-    const toJudge = rr.threads.filter(t => !matchedIds.has(t.id))
+    const unmatched = rr.threads.filter(t => !matchedIds.has(t.id))
+    // A thread whose file has not changed since the last review cannot have been fixed, whatever a reply says, so it
+    // stays open without a judge: the judges read author-written replies, and code must gate what they can clear.
+    const toJudge = unmatched.filter(t => deltaChanged === null
+        || Object.prototype.hasOwnProperty.call(deltaChanged, t.path))
     const outs = toJudge.length ? await dispatchJudges(toJudge) : []
     const statuses = tallyJudges(toJudge.map(t => t.id), outs)
+    for (const t of unmatched) {
+        if (!statuses[t.id]) statuses[t.id] = { status: 'open', votes: [], unchanged: true }
+    }
     const carried = carriedBlockers(rr.threads, statuses, matches)
     rereview = {
         lastReviewSha: rr.lastReviewSha,

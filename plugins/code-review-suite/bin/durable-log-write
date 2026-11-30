@@ -18,7 +18,7 @@
 #
 # Writes (idempotent, latest-wins per sha):
 #   <out-dir>/<repo-slug>/<ident>-<sha>.md    provenance header + bodyText verbatim
-#   <out-dir>/<repo-slug>/<ident>-<sha>.jsonl meta, cog(s), finding(s), token rows
+#   <out-dir>/<repo-slug>/<ident>-<sha>.jsonl meta, cog(s), finding(s), rereview (a re-review only), token rows
 # <out-dir> defaults to $HOME/.claude/code-review-suite/logs. --payload is
 # validated (must exist, be valid JSON, carry bodyText) — a bad payload is a hard
 # error, never a silent empty write. --tokens rows are best-effort: a malformed
@@ -97,13 +97,15 @@ jsonl="$dir/$ident-$sha.jsonl"
 printf '<!-- plugin_sha: %s | ts: %s -->\n' "$plugin_sha" "$ts" > "$md"
 jq -r '.bodyText' "$payload" >> "$md"
 
-# JSONL: meta -> cog(s) -> finding(s) -> token row(s). Every structured line is
+# JSONL: meta -> cog(s) -> finding(s) -> rereview -> token row(s). Every structured line is
 # emitted via jq -c so it is valid JSON regardless of quotes/newlines in text.
 : > "$jsonl"
 jq -c --arg ps "$plugin_sha" --arg t "$ts" \
     '(.meta // {}) + {plugin_sha:$ps, ts:$t, type:"meta"}' "$payload" >> "$jsonl"
 jq -c '.cogs[]? | . + {type:"cog"}' "$payload" >> "$jsonl"
 jq -c '.findings[]? | . + {type:"finding"}' "$payload" >> "$jsonl"
+# A re-review's record (matches, judge outputs, verdicts, counts) as one line; absent on a first review.
+jq -c 'select(.rereview | type == "object") | .rereview + {type:"rereview"}' "$payload" >> "$jsonl"
 
 # Tokens: best-effort. Validate each line; skip (warn) a malformed row, never
 # abort. Guarded so set -euo pipefail cannot kill the script on a bad line.

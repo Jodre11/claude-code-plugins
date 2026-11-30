@@ -938,6 +938,35 @@ test_thin_core_rereview_tally_failed_seat() {
         "rereview: a failed seat makes every thread unclear"
 }
 
+test_thin_core_rereview_tally_partly_fixed() {
+    local out a b c
+    a='{"threads":[{"id":"A","status":"partly-fixed"},{"id":"B","status":"fixed"},{"id":"C","status":"partly-fixed"}]}'
+    b='{"threads":[{"id":"A","status":"fixed"},{"id":"B","status":"partly-fixed"},{"id":"C","status":"open"}]}'
+    c='{"threads":[{"id":"A","status":"partly-fixed"},{"id":"B","status":"fixed"},{"id":"C","status":"fixed"}]}'
+    out=$(_tc_call tallyJudges "[[\"A\",\"B\",\"C\"],[$a,$b,$c]]")
+    assert_equals 'partly-fixed|partly-fixed|open' \
+        "$(echo "$out" | jq -r '"\(.A.status)|\(.B.status)|\(.C.status)"')" \
+        "rereview: fixed or partly-fixed from every seat is partly-fixed; any open is open"
+}
+
+test_thin_core_rereview_partly_fixed_unblocks() {
+    local threads judges out
+    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 lib/a.py 2 LINE true)]"
+    judges=$(_tc_judges "$(_tc_votes 'T1:partly-fixed:stats.py:17 T2:partly-fixed:lib/a.py:2')" \
+        "$(_tc_votes 'T1:partly-fixed:stats.py:18 T2:partly-fixed:lib/a.py:2')" \
+        "$(_tc_votes 'T1:fixed:stats.py:19 T2:partly-fixed:lib/a.py:2')")
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    assert_equals 'partly-fixed|unclear|no-delta-evidence' \
+        "$(echo "$out" | jq -r '.bundle.log.rereview.verdicts | "\(.T1.status)|\(.T2.status)|\(.T2.gated)"')" \
+        "rereview: partly-fixed needs delta evidence like fixed"
+    assert_equals '0|2|1|REQUEST_CHANGES' \
+        "$(echo "$out" | jq -r '.bundle | "\(.rereview | "\(.resolved)|\(.open)|\(.carriedBlockers)")|\(.verdict)"')" \
+        "rereview: a partly-fixed blocking thread stays open but no longer blocks; the gated one still does"
+    assert_matches '0 earlier comments found fixed · 1 still open, blocking · 1 still open, not blocking' \
+        "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "rereview: the Since section counts a partly-fixed thread as not blocking"
+}
+
 test_thin_core_rereview_fixed_needs_delta_evidence() {
     local threads judges out
     threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 lib/a.py 2 LINE true)]"

@@ -83,6 +83,11 @@ const EDITOR_SCHEMA = {
     },
 }
 
+// A thread-judge verdict. `partly-fixed`: every Critical and Important finding in the thread is fixed and only a
+// non-blocking one remains, so the thread stays open but no longer blocks.
+const JUDGE_STATUSES = ['fixed', 'partly-fixed', 'open', 'unclear']
+// The statuses after which an earlier blocking thread no longer blocks.
+const UNBLOCKED = new Set(['fixed', 'partly-fixed'])
 // JUDGE_SCHEMA — one thread-judge seat's verdict on each earlier thread it was given.
 const JUDGE_SCHEMA = {
     type: 'object',
@@ -97,7 +102,7 @@ const JUDGE_SCHEMA = {
                 required: ['id', 'status', 'evidence'],
                 properties: {
                     id: { type: 'string', description: 'The thread id as given.' },
-                    status: { enum: ['fixed', 'open', 'unclear'] },
+                    status: { enum: JUDGE_STATUSES },
                     evidence: { type: 'string', description: 'The lines read at the head, as path:line, and why.' },
                 },
             },
@@ -604,14 +609,15 @@ function matchThreads(findings, threads, moved) {
 }
 
 // Step 3: the per-thread verdict from three seats' outputs. fixed only when every seat says fixed; any open makes it
-// open; anything else (a failed seat, an omitted thread, unclear) is unclear. Returns { id: { status, votes } }.
+// open; partly-fixed when every seat says fixed or partly-fixed; anything else (a failed seat, an omitted thread,
+// unclear) is unclear. Returns { id: { status, votes } }.
 function tallyJudges(ids, outs) {
     const want = new Set(ids)
     const seats = JUDGE_SEATS.map((_, i) => {
         const out = outs[i]
         const votes = {}
         for (const t of (out && Array.isArray(out.threads) ? out.threads : [])) {
-            if (t && want.has(t.id) && !(t.id in votes) && ['fixed', 'open', 'unclear'].includes(t.status)) {
+            if (t && want.has(t.id) && !(t.id in votes) && JUDGE_STATUSES.includes(t.status)) {
                 votes[t.id] = t.status
             }
         }
@@ -620,16 +626,19 @@ function tallyJudges(ids, outs) {
     const result = {}
     for (const id of ids) {
         const votes = seats.map(v => v[id] ?? null)
-        const status = votes.every(v => v === 'fixed') ? 'fixed' : (votes.includes('open') ? 'open' : 'unclear')
+        let status = 'unclear'
+        if (votes.every(v => v === 'fixed')) status = 'fixed'
+        else if (votes.includes('open')) status = 'open'
+        else if (votes.every(v => UNBLOCKED.has(v))) status = 'partly-fixed'
         result[id] = { status, votes }
     }
     return result
 }
 
-// Step 3's code gate, in place: a fixed thread becomes unclear (`gated: 'no-delta-evidence'`) unless every seat's
-// evidence for it cites a `path:line` or `path:start-end` on the thread's own file that touches a line in `delta`. The
-// judges read author-written replies, so a verdict is trusted only when it points at changed code on the commented
-// file; a fix made only in another file stays open for the user to judge.
+// Step 3's code gate, in place: a fixed or partly-fixed thread becomes unclear (`gated: 'no-delta-evidence'`) unless
+// every seat's evidence for it cites a `path:line` or `path:start-end` on the thread's own file that touches a line in
+// `delta`. The judges read author-written replies, so a verdict is trusted only when it points at changed code on the
+// commented file; a fix made only in another file stays open for the user to judge.
 function requireDeltaEvidence(statuses, outs, delta, threads) {
     const pathOf = new Map(threads.map(t => [t.id, t.path]))
     const cites = (text, path) => {
@@ -644,7 +653,7 @@ function requireDeltaEvidence(statuses, outs, delta, threads) {
         return false
     }
     for (const [id, s] of Object.entries(statuses)) {
-        if (s.status !== 'fixed') continue
+        if (!UNBLOCKED.has(s.status)) continue
         const ok = JUDGE_SEATS.every((_, i) => {
             const out = outs[i]
             const entry = (out && Array.isArray(out.threads) ? out.threads : []).find(t => t && t.id === id)
@@ -655,8 +664,8 @@ function requireDeltaEvidence(statuses, outs, delta, threads) {
     return statuses
 }
 
-// Step 4: every open thread (matched, or judged anything but fixed) that blocks: its own blocking flag, or for a
-// matched thread a blocking member of its group. Each thread counts once. Returns the threads.
+// Step 4: every open thread (matched, or judged anything but fixed or partly-fixed) that blocks: its own blocking flag,
+// or for a matched thread a blocking member of its group. Each thread counts once. Returns the threads.
 function carriedBlockers(threads, statuses, matches) {
     const matchedBlocking = new Map()
     for (const m of matches) {
@@ -665,7 +674,7 @@ function carriedBlockers(threads, statuses, matches) {
     }
     return threads.filter(t => {
         if (matchedBlocking.has(t.id)) return t.blocking === true || matchedBlocking.get(t.id)
-        return statuses[t.id]?.status !== 'fixed' && t.blocking === true
+        return !UNBLOCKED.has(statuses[t.id]?.status) && t.blocking === true
     })
 }
 

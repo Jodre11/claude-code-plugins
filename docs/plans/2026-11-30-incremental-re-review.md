@@ -44,6 +44,12 @@ Defaults chosen where the spec is silent; each is listed in the PR body.
 - **A10. `review-post threads` runs in Step 3.5, not Stage 1.** `$OWNER_REPO` is derived in Phase -1, after Stage 1,
   so the call sits in the pipeline include under `$LAST_REVIEW_SHA`, beside the args it feeds. `/pre-review` never
   sets `$LAST_REVIEW_SHA`, so it never runs it.
+- **A11. A grouped thread can be `partly-fixed`.** Found in the live run: a thread grouping an Important and a
+  Suggestion stayed blocking after the Important was fixed. A judge now says `partly-fixed` when every Critical and
+  Important in the thread is fixed and only a Suggestion remains; unanimity over `fixed`/`partly-fixed` makes the
+  thread open but not blocking, under the same delta-evidence gate as `fixed`. PR 2 resolves only `fixed` threads.
+- **A12. The durable log records the re-review.** `durable-log-write` writes the payload's `rereview` object as one
+  `type: "rereview"` line after the findings; the live run showed it had been dropped.
 
 ## Tasks
 

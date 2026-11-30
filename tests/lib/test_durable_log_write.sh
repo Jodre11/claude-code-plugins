@@ -83,6 +83,22 @@ test_dlw_nocogs_emits_meta_and_finding_only() {
     rm -rf "$out" "$(dirname "$payload")"
 }
 
+test_dlw_rereview_record_follows_findings() {
+    local bin payload out jsonl
+    bin=$(_dlw_bin); payload=$(_dlw_payload full); out=$(mktemp -d)
+    jq '.rereview = {args: {priorThreads: 2}, verdicts: {T1: {status: "fixed", votes: ["fixed", "fixed", "fixed"]}},
+        counts: {resolved: 1, open: 1, carriedBlockers: 0}}' "$payload" > "$payload.tmp"
+    mv "$payload.tmp" "$payload"
+    DURABLE_LOG_OUT_DIR="$out" "$bin" --repo-slug o-r --ident pr-1 --sha 0123456789ab --plugin-sha x \
+        --payload "$payload"
+    jsonl="$out/o-r/pr-1-0123456789ab.jsonl"
+    assert_equals "meta cog finding rereview " "$(jq -r '.type' "$jsonl" | tr '\n' ' ')" \
+        "durable-log-write: a re-review's record follows the findings"
+    assert_equals "fixed|1" "$(jq -r 'select(.type == "rereview") | "\(.verdicts.T1.status)|\(.counts.resolved)"' \
+        "$jsonl")" "durable-log-write: the rereview record keeps the verdicts and counts"
+    rm -rf "$out" "$(dirname "$payload")"
+}
+
 test_dlw_tokens_appended_and_malformed_skipped() {
     local bin payload out jsonl toks n
     bin=$(_dlw_bin); payload=$(_dlw_payload full); out=$(mktemp -d); toks=$(mktemp)

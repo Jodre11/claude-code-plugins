@@ -816,9 +816,10 @@ _tc_judges() {
         '{"thread-judge-1": {threads: $a}, "thread-judge-2": {threads: $b}, "thread-judge-3": {threads: $c}}'
 }
 
-# Votes for _tc_judges: "T1:fixed T2:open" → [{id, status, evidence}].
+# Votes for _tc_judges: "T1:fixed:stats.py:17 T2:open" → [{id, status, evidence}]; evidence defaults to "x".
 _tc_votes() {
-    jq -cn --arg v "$1" '[$v | split(" ")[] | select(. != "") | split(":") | {id: .[0], status: .[1], evidence: "x"}]'
+    jq -cn --arg v "$1" '[$v | split(" ")[] | select(. != "") | split(":")
+        | {id: .[0], status: .[1], evidence: (.[2:] | join(":") | if . == "" then "x" else . end)}]'
 }
 
 _tc_judge_prompt() { echo "$1" | jq -r '.dispatches[] | select(.label == "thread-judge-1") | .prompt'; }
@@ -901,8 +902,8 @@ test_thin_core_rereview_judges() {
     local threads judges out body
     threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 lib/a.py 2 LINE true),
               $(_tc_thread T3 301 lib/a.py null FILE false)]"
-    judges=$(_tc_judges "$(_tc_votes 'T1:fixed T2:fixed T3:fixed')" "$(_tc_votes 'T1:fixed T2:open T3:fixed')" \
-        "$(_tc_votes 'T1:fixed T2:fixed')")
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed:stats.py:17 T2:fixed T3:fixed')" \
+        "$(_tc_votes 'T1:fixed:stats.py:16-18 T2:open T3:fixed')" "$(_tc_votes 'T1:fixed:stats.py:20 T2:fixed')")
     out=$(_tc_run "$(_tc_rr_args '"Changed lines:\nstats.py: 15-20\nlib/a.py: 2\n"' "$threads")" \
         "$(_tc_native_text '[]')" "$judges")
     body=$(echo "$out" | jq -r '.bundle.bodyText')
@@ -937,18 +938,18 @@ test_thin_core_rereview_tally_failed_seat() {
         "rereview: a failed seat makes every thread unclear"
 }
 
-test_thin_core_rereview_unchanged_file_not_judged() {
+test_thin_core_rereview_fixed_needs_delta_evidence() {
     local threads judges out
     threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 lib/a.py 2 LINE true)]"
-    judges=$(_tc_judges "$(_tc_votes 'T1:fixed T2:fixed')" "$(_tc_votes 'T1:fixed T2:fixed')" \
-        "$(_tc_votes 'T1:fixed T2:fixed')")
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed:stats.py:17 T2:fixed:lib/a.py:2')" \
+        "$(_tc_votes 'T1:fixed:stats.py:18 T2:fixed:lib/a.py:2')" \
+        "$(_tc_votes 'T1:fixed:stats.py:19 T2:fixed:lib/a.py:2')")
     out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
-    assert_matches '"id":"T1"' "$(_tc_judge_prompt "$out")" "rereview: a thread on a changed file is judged"
-    assert_not_matches '"id":"T2"' "$(_tc_judge_prompt "$out")" "rereview: a thread on an unchanged file is not judged"
-    assert_equals 'fixed|open|true|1|REQUEST_CHANGES' \
-        "$(echo "$out" | jq -r '"\(.bundle.log.rereview.verdicts | "\(.T1.status)|\(.T2.status)|\(.T2.unchanged)")|\(
+    assert_matches '"id":"T2"' "$(_tc_judge_prompt "$out")" "rereview: a thread on an unchanged file is still judged"
+    assert_equals 'fixed|unclear|no-delta-evidence|1|REQUEST_CHANGES' \
+        "$(echo "$out" | jq -r '"\(.bundle.log.rereview.verdicts | "\(.T1.status)|\(.T2.status)|\(.T2.gated)")|\(
             .bundle.rereview.carriedBlockers)|\(.bundle.verdict)"')" \
-        "rereview: an unchanged file's blocking thread stays open and blocks, whatever the judges would say"
+        "rereview: a unanimous fixed that cites no line changed since the last review stays open and blocks"
 }
 
 test_thin_core_rereview_resolved_blocker_still_blocks() {

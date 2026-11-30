@@ -347,16 +347,12 @@ let rereview = null
 if (rr) {
     phase('rereview')
     const matchedIds = new Set(matches.map(m => m.thread.id))
-    const unmatched = rr.threads.filter(t => !matchedIds.has(t.id))
-    // A thread whose file has not changed since the last review cannot have been fixed, whatever a reply says, so it
-    // stays open without a judge: the judges read author-written replies, and code must gate what they can clear.
-    const toJudge = unmatched.filter(t => deltaChanged === null
-        || Object.prototype.hasOwnProperty.call(deltaChanged, t.path))
+    const toJudge = rr.threads.filter(t => !matchedIds.has(t.id))
     const outs = toJudge.length ? await dispatchJudges(toJudge) : []
-    const statuses = tallyJudges(toJudge.map(t => t.id), outs)
-    for (const t of unmatched) {
-        if (!statuses[t.id]) statuses[t.id] = { status: 'open', votes: [], unchanged: true }
-    }
+    // The judges read author-written replies, so code bounds what they can clear: a fixed verdict stands only when
+    // every seat cites a line changed since the last review.
+    const statuses = requireDeltaEvidence(tallyJudges(toJudge.map(t => t.id), outs), outs,
+        deltaChanged ?? changedLines)
     const carried = carriedBlockers(rr.threads, statuses, matches)
     rereview = {
         lastReviewSha: rr.lastReviewSha,
@@ -628,6 +624,32 @@ function tallyJudges(ids, outs) {
         result[id] = { status, votes }
     }
     return result
+}
+
+// Step 3's code gate, in place: a fixed thread becomes unclear (`gated: 'no-delta-evidence'`) unless every seat's
+// evidence for it cites a `path:line` or `path:start-end` that touches a line in `delta`. A reply alone cannot fix code,
+// so a verdict that points at no changed line is not trusted, while a fix made in another file still counts.
+function requireDeltaEvidence(statuses, outs, delta) {
+    const cites = text => {
+        for (const m of String(text ?? '').matchAll(/([\w./-]*[\w-]):(\d+)(?:-(\d+))?/g)) {
+            const set = Object.prototype.hasOwnProperty.call(delta, m[1]) ? delta[m[1]] : null
+            if (!set) continue
+            const lo = parseInt(m[2], 10)
+            const hi = m[3] ? parseInt(m[3], 10) : lo
+            for (let n = lo; n <= Math.min(hi, lo + 1000); n++) if (set.has(n)) return true
+        }
+        return false
+    }
+    for (const [id, s] of Object.entries(statuses)) {
+        if (s.status !== 'fixed') continue
+        const ok = JUDGE_SEATS.every((_, i) => {
+            const out = outs[i]
+            const entry = (out && Array.isArray(out.threads) ? out.threads : []).find(t => t && t.id === id)
+            return entry ? cites(entry.evidence) : false
+        })
+        if (!ok) statuses[id] = { ...s, status: 'unclear', gated: 'no-delta-evidence' }
+    }
+    return statuses
 }
 
 // Step 4: every open thread (matched, or judged anything but fixed) that blocks: its own blocking flag, or for a

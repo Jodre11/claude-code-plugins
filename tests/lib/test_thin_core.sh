@@ -974,6 +974,23 @@ test_thin_core_rereview_partly_fixed_unblocks() {
         "$(echo "$out" | jq -r '.bundle.replies[0].body')" "rereview: the unblock reply says so and carries the marker"
 }
 
+test_thin_core_rereview_unblocked_thread() {
+    local threads judges out
+    threads="[$(_tc_thread T1 101 lib/a.py 2 LINE true | jq -c '.unblocked = true'),
+              $(_tc_thread T2 201 lib/a.py 4 LINE true | jq -c '.unblocked = true')]"
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed T2:open')" "$(_tc_votes 'T1:partly-fixed T2:open')" \
+        "$(_tc_votes 'T1:open T2:fixed')")
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    assert_equals 'open|open|1|0' \
+        "$(echo "$out" | jq -r '"\(.bundle.log.rereview.verdicts | "\(.T1.status)|\(.T2.status)")|\(
+            .bundle.rereview.carriedBlockers)|\(.bundle.replies | length)"')" \
+        "rereview: a cleared thread blocks again only when two judges say open; no second unblock note"
+    assert_matches 'Earlier problem T2\. — `lib/a.py:4` ↳ still open' "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "rereview: the re-opened thread is listed as blocking"
+    assert_not_matches 'Earlier problem T1\.' "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "rereview: a cleared thread with one open vote stays cleared"
+}
+
 test_thin_core_rereview_fixed_gets_unblock_reply() {
     local threads judges out
     threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 stats.py 16 LINE false)]"

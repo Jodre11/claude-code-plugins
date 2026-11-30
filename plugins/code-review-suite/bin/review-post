@@ -16,11 +16,12 @@
 # `threads` is read-only: it prints one JSON array of the suite's own review threads (first comment by the viewer
 # and carrying the review marker), resolved ones included so a re-review can tell an author-resolved blocker from
 # noise, each {id, rootId, isResolved, isOutdated, path, line, subjectType, viewerCanResolve, severity, blocking,
-# body, replies, repliesTruncated}. `line` is null for an outdated or file thread; `body` is cut
+# unblocked, body, replies, repliesTruncated}. `line` is null for an outdated or file thread; `body` is cut
 # to 2000 characters and each of the first 99 replies to 1000. `blocking` is true when the body carries the blocking
 # marker, or (for a comment posted before that marker existed) when its first line opens with **Critical** or
-# **Important** and has no " — " qualifier; either way it is false once one of the viewer's replies in the thread
-# carries the unblocked marker. A GitHub failure exits 2 with {"error":"github",...}.
+# **Important** and has no " — " qualifier. `unblocked` is true when one of the viewer's replies is exactly a
+# re-review's unblock note: one sentence, then the unblocked and review markers and nothing else, so a marker quoted
+# inside other text never counts. A GitHub failure exits 2 with {"error":"github",...}.
 #
 # The plan file:
 #   { "body": "<bundle.bodyText>",
@@ -78,7 +79,7 @@ set -euo pipefail
 
 readonly MARKER='<!-- code-review-suite -->'
 readonly BLOCKING_MARKER='<!-- code-review-suite:blocking -->'
-# On the suite's own reply in such a thread: a re-review found the blocking part fixed, so it no longer blocks.
+# On the suite's own reply in such a thread: a re-review found the blocking part fixed.
 readonly UNBLOCKED_MARKER='<!-- code-review-suite:unblocked -->'
 readonly BODY_LIMIT=65536
 readonly RATE_RETRIES=3
@@ -478,9 +479,12 @@ readonly _THREADS_ENTRY='
        line: (if .isOutdated or .subjectType == "FILE" then null else .line end),
        subjectType, viewerCanResolve,
        severity: $sev,
-       blocking: ((($root.body | contains($blocking))
-           or (($first | test("^\\*\\*(Critical|Important)\\*\\*")) and ($first | contains(" — ") | not)))
-           and (any(.comments.nodes[1:][]; .viewerDidAuthor == true and (.body | contains($unblocked))) | not)),
+       blocking: (($root.body | contains($blocking))
+           or (($first | test("^\\*\\*(Critical|Important)\\*\\*")) and ($first | contains(" — ") | not))),
+       unblocked: (("\n\n" + $unblocked + "\n\n" + $marker) as $tail
+           | any(.comments.nodes[1:][]; .viewerDidAuthor == true and (.body | endswith($tail)
+               and (.[0:(length - ($tail | length))]
+                   | test("^(Fixed at|The blocking part of this comment is fixed at) `[0-9a-f]{7}`; [^\n<]*$"))))),
        body: ($root.body | cut(2000)),
        replies: [.comments.nodes[1:][] | {author: (.author.login // null), body: (.body | cut(1000))}],
        repliesTruncated: (.comments.pageInfo.hasNextPage == true)}'

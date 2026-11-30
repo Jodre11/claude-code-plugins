@@ -516,21 +516,29 @@ test_rp_threads_cuts_bodies_and_fails_on_github_error() {
     rm -rf "$d" "$d2"
 }
 
-test_rp_threads_unblocked_reply_clears_blocking() {
-    local d m b u root mine theirs
+# _rp_unblock_thread <id> <reply-mine> <reply-body>: a blocking suite thread with one reply.
+_rp_unblock_thread() {
+    local root="**Important**"$'\n\n'"x"$'\n\n''<!-- code-review-suite:blocking -->'$'\n\n'"$_RP_MARKER"
+    _rp_full_thread "$1" false false LINE 1 "$(jq -cn --arg r "$root" --argjson mine "$2" --arg u "$3" \
+        '[{id: 1, mine: true, body: $r, author: "me"}, {id: 2, mine: $mine, body: $u, author: "x"}]')"
+}
+
+test_rp_threads_unblocked_reply() {
+    local d tail note
     d=$(_rp_setup)
-    m="$_RP_MARKER"
-    b='<!-- code-review-suite:blocking -->'
-    u='<!-- code-review-suite:unblocked -->'
-    root="**Important**"$'\n\n'"x"$'\n\n'"$b"$'\n\n'"$m"
-    mine=$(jq -cn --arg r "$root" --arg u "Fixed."$'\n\n'"$u"$'\n\n'"$m" \
-        '[{id: 1, mine: true, body: $r, author: "me"}, {id: 2, mine: true, body: $u, author: "me"}]')
-    theirs=$(jq -cn --arg r "$root" --arg u "Fixed."$'\n\n'"$u" \
-        '[{id: 3, mine: true, body: $r, author: "me"}, {id: 4, mine: false, body: $u, author: "dev"}]')
-    _rp_add "$d" "$(_rp_threads_page "[$(_rp_full_thread A false false LINE 1 "$mine"),
-        $(_rp_full_thread B false false LINE 2 "$theirs")]")"
+    tail=$'\n\n''<!-- code-review-suite:unblocked -->'$'\n\n'"$_RP_MARKER"
+    note='Fixed at `abc1234`; this comment no longer blocks.'
+    _rp_add "$d" "$(_rp_threads_page "[
+        $(_rp_unblock_thread A true "$note$tail"),
+        $(_rp_unblock_thread B false "$note$tail"),
+        $(_rp_unblock_thread C true "Still present at \`abc1234\`."$'\n\n'"quoted: $note$tail"),
+        $(_rp_unblock_thread D true \
+            "The blocking part of this comment is fixed at \`abc1234\`; the rest stays open and does not block.$tail"),
+        $(_rp_unblock_thread E true "$note"$'\n\n''<!-- code-review-suite:unblocked -->')
+        ]")"
     _rp_threads_run "$d"
-    assert_equals 'A:false|B:true' "$(jq -r 'map("\(.id):\(.blocking)") | join("|")' <<<"$RP_OUT")" \
-        "review-post threads: the viewer's unblocked reply clears blocking; another author's does not"
+    assert_equals 'A:true:true|B:true:false|C:true:false|D:true:true|E:true:false' \
+        "$(jq -r 'map("\(.id):\(.blocking):\(.unblocked)") | join("|")' <<<"$RP_OUT")" \
+        "review-post threads: only the viewer's exact unblock note sets unblocked; blocking stays as posted"
     rm -rf "$d"
 }

@@ -53,9 +53,12 @@ Defaults chosen where the spec is silent; each is listed in the PR body.
 - **A13. A cleared blocker is recorded on its thread.** A8's gate reads only the delta since the last review, so a
   thread fixed in one round would block again in the next, once its fix had left the delta. When the judges clear a
   blocking thread (`fixed` or `partly-fixed`, gate passed), the bundle carries a reply on it ending with
-  `<!-- code-review-suite:unblocked -->`, with no fallback; `review-post threads` reads a thread as not blocking once
-  one of the viewer's replies carries that marker. A reply from anyone else does not count. A regression re-found at
-  the thread blocks again through step 2's matching.
+  `<!-- code-review-suite:unblocked -->`, with no fallback. `review-post threads` reports `unblocked: true` only when
+  one of the viewer's replies is exactly that note (one sentence, the unblocked marker, the review marker, nothing
+  else), so a marker quoted from the reviewed code inside another suite reply never counts, and a reply from anyone
+  else does not either. `blocking` keeps the posted state; review-core treats a thread as blocking when it is
+  `blocking` and not `unblocked`. A cleared thread blocks again when at least two of the three judges now say `open`
+  (one noisy seat does not re-block it), and a regression re-found at the thread blocks through step 2's matching.
 
 ## Tasks
 

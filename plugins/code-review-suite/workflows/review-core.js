@@ -363,7 +363,7 @@ if (rr) {
     const carried = carriedBlockers(rr.threads, statuses, matches)
     // A blocking thread the judges cleared gets a marked reply, so later re-reviews read it as no longer blocking
     // even when its fix has left their delta.
-    const unblocked = toJudge.filter(t => t.blocking === true && UNBLOCKED.has(statuses[t.id]?.status))
+    const unblocked = toJudge.filter(t => blocksNow(t) && UNBLOCKED.has(statuses[t.id]?.status))
     rereview = {
         lastReviewSha: rr.lastReviewSha,
         deltaAvailable: rr.delta !== null,
@@ -674,8 +674,15 @@ function requireDeltaEvidence(statuses, outs, delta, threads) {
     return statuses
 }
 
-// Step 4: every open thread (matched, or judged anything but fixed or partly-fixed) that blocks: its own blocking flag,
-// or for a matched thread a blocking member of its group. Each thread counts once. Returns the threads.
+// True when an earlier thread blocks as it stands: it carried the blocking marker and no unblock note followed.
+function blocksNow(t) {
+    return t.blocking === true && t.unblocked !== true
+}
+
+// Step 4: every open thread (matched, or judged anything but fixed or partly-fixed) that blocks now, or for a matched
+// thread that has a blocking member in its group. A thread an earlier re-review cleared blocks again when at least
+// two of the three judges now say open, so a regression the judges see is not hidden by the old note. Each thread
+// counts once. Returns the threads.
 function carriedBlockers(threads, statuses, matches) {
     const matchedBlocking = new Map()
     for (const m of matches) {
@@ -683,8 +690,11 @@ function carriedBlockers(threads, statuses, matches) {
         matchedBlocking.set(m.thread.id, prev || m.group.some(f => f.blocking === true))
     }
     return threads.filter(t => {
-        if (matchedBlocking.has(t.id)) return t.blocking === true || matchedBlocking.get(t.id)
-        return !UNBLOCKED.has(statuses[t.id]?.status) && t.blocking === true
+        if (matchedBlocking.has(t.id)) return blocksNow(t) || matchedBlocking.get(t.id)
+        const s = statuses[t.id]
+        if (blocksNow(t)) return !UNBLOCKED.has(s?.status)
+        const reopened = (s?.votes ?? []).filter(v => v === 'open').length >= 2
+        return t.blocking === true && reopened
     })
 }
 

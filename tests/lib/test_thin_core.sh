@@ -788,3 +788,150 @@ test_thin_core_flags_arg_ignored() {
     assert_equals '["native","ruff"]' "$(echo "$out" | jq -c '[.dispatches[].label] | sort')" \
         "detectFlags: an old caller's flags arg is ignored"
 }
+
+# --- re-review ------------------------------------------------------------------------
+
+_TC_LAST='cccccccccccccccccccccccccccccccccccccccc'
+
+# Re-review args: $1 the delta block (a JSON string or null), $2 the prior threads (JSON array).
+_tc_rr_args() {
+    _tc_args | jq -c --arg l "$_TC_LAST" --argjson d "$1" --argjson t "${2:-[]}" \
+        '. + {lastReviewSha: $l, deltaLinesBlock: $d, priorThreads: $t,
+              agentPrompt: "static prompt\nFull diff file: /tmp/claude-test/x/review-diff.patch\n"}'
+}
+
+# One prior thread: $1 id, $2 rootId, $3 path, $4 line (or null), $5 subjectType, $6 blocking, $7 isOutdated.
+_tc_thread() {
+    jq -cn --arg id "$1" --argjson r "$2" --arg p "$3" --argjson l "$4" --arg st "$5" --argjson b "$6" \
+        --argjson o "${7:-false}" \
+        '(if $b then "Important" else "Suggestion" end) as $sev
+         | {id: $id, rootId: $r, isOutdated: $o, path: $p, line: $l, subjectType: $st, viewerCanResolve: true,
+            severity: $sev, blocking: $b, replies: [], repliesTruncated: false,
+            body: "**\($sev)**\n\nEarlier problem \($id).\n\n<!-- code-review-suite -->"}'
+}
+
+# Judge seats that returned nothing, a raw result per label: {"thread-judge-1": {...}, ...}.
+_tc_judges() {
+    jq -cn --argjson a "$1" --argjson b "$2" --argjson c "$3" \
+        '{"thread-judge-1": {threads: $a}, "thread-judge-2": {threads: $b}, "thread-judge-3": {threads: $c}}'
+}
+
+# Votes for _tc_judges: "T1:fixed T2:open" → [{id, status, evidence}].
+_tc_votes() {
+    jq -cn --arg v "$1" '[$v | split(" ")[] | select(. != "") | split(":") | {id: .[0], status: .[1], evidence: "x"}]'
+}
+
+_tc_judge_prompt() { echo "$1" | jq -r '.dispatches[] | select(.label == "thread-judge-1") | .prompt'; }
+_tc_judge_count() { echo "$1" | jq -r '[.dispatches[] | select(.label | startswith("thread-judge"))] | length'; }
+
+_TC_DELTA='"Changed lines:\nstats.py: 15-20\n"'
+
+test_thin_core_rereview_first_review_unchanged() {
+    local out
+    out=$(_tc_run "$(_tc_args)" "$(_tc_native_text "$_TC_NAT_IMPORTANT")")
+    assert_equals '[]|[]|false' \
+        "$(echo "$out" | jq -r '.bundle | "\(.replies)|\(.resolve)|\(has("rereview"))"')" \
+        "rereview: a first review has empty replies and resolve, and no rereview key"
+    assert_not_matches 'Since the last review|changes since' "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "rereview: a first review's body has no Since section or since range"
+    out=$(_tc_run "$(_tc_args | jq -c '. + {lastReviewSha: "nope"}')" "$(_tc_native_text "$_TC_NAT_IMPORTANT")")
+    assert_equals 'false|0' "$(echo "$out" | jq -r '.bundle | has("rereview")')|$(_tc_judge_count "$out")" \
+        "rereview: a malformed lastReviewSha is a first review"
+    assert_matches 'not a 40-hex sha' "$(echo "$out" | jq -r '.logs | join("\n")')" "rereview: the bad sha is logged"
+}
+
+test_thin_core_rereview_delta_scope() {
+    local nat specs out
+    nat='[{"file":"stats.py","line":17,"summary":"In delta.","failure_scenario":"x","severity":"important"},
+          {"file":"stats.py","line":12,"summary":"Old important.","failure_scenario":"x","severity":"important"},
+          {"file":"stats.py","line":11,"summary":"Old nit.","failure_scenario":"x","severity":"nit"},
+          {"file":"stats.py","line":40,"summary":"Off-diff important.","failure_scenario":"x","severity":"important"},
+          {"file":"lib/a.py","line":2,"summary":"Untouched file.","failure_scenario":"x","severity":"important"}]'
+    specs='{"ruff":[{"file":"lib/a.py","line":3,"rule_id":"S105","severity":"Critical",
+            "description":"Hardcoded password.","suggested_fix":"Remove."}]}'
+    specs=$(echo "$specs" | jq -c .)
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")" "$specs")
+    assert_equals \
+        'inline:true:-|inline:false:missed|drop:false:-|inline:false:missed|inline:false:missed|inline:true:-' \
+        "$(echo "$out" | jq -r \
+            '[.bundle.log.findings[] | "\(.posting):\(.blocking):\(.annotation // "-")"] | join("|")')" \
+        "rereview: outside the delta (pre-anchor line) an Important posts as missed, a nit drops, a Critical stays"
+    assert_equals 'outside-delta' "$(echo "$out" | jq -r '.bundle.log.findings[2].filtered')" \
+        "rereview: a dropped outside finding is logged as outside-delta"
+    assert_equals 'REQUEST_CHANGES|2' "$(echo "$out" | jq -r '"\(.bundle.verdict)|\(.bundle.counts.blocking)"')" \
+        "rereview: only the in-delta Important and the allow-listed Critical block"
+    assert_matches '\*\*Important\*\* — Missed in the last review; not blocking this re-review' \
+        "$(echo "$out" | jq -r '.bundle.comments[] | select(.line == 12) | .body')" "rereview: a missed finding says so"
+    assert_matches 'changes since `ccccccc`' "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "rereview: the receipt names the last review"
+    out=$(_tc_run "$(_tc_rr_args null)" "$(_tc_native_text "$(echo "$nat" | jq -c .)")" "$specs")
+    assert_equals '0' "$(echo "$out" | jq -r '[.bundle.log.findings[] | select(.annotation == "missed")] | length')" \
+        "rereview: with the delta unavailable every changed line is in scope"
+    assert_matches 'prior review commit unavailable, whole change in scope' \
+        "$(echo "$out" | jq -r '.bundle.bodyText')" "rereview: the receipt says the prior commit was unavailable"
+}
+
+test_thin_core_rereview_collisions() {
+    local nat threads out reply
+    nat='[{"file":"stats.py","line":17,"summary":"Still wrong.","failure_scenario":"x","severity":"important"},
+          {"file":"stats.py","line":12,"summary":"Untouched spot.","failure_scenario":"x","severity":"important"}]'
+    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 stats.py 11 LINE false)]"
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
+    reply=$(echo "$out" | jq -r '.bundle.replies[0].body')
+    assert_equals '1|101|stats.py:17|0' \
+        "$(echo "$out" | jq -r '.bundle | "\(.replies | length)|\(.replies[0].inReplyTo)|\(
+            .replies[0].fallback.path):\(.replies[0].fallback.line)|\(.comments | length)"')" \
+        "rereview: a group beside a moved thread becomes one reply with a fallback; nothing posts as a new thread"
+    assert_matches '^Still present at `bbbbbbb`\.' "$reply" "rereview: the reply names the head"
+    assert_matches 'code-review-suite:blocking -->'$'\n\n''<!-- code-review-suite -->$' "$reply" \
+        "rereview: the reply carries the markers"
+    assert_equals 'reply:-|drop:already-open' \
+        "$(echo "$out" | jq -r '[.bundle.log.findings[] | "\(.posting):\(.filtered // "-")"] | join("|")')" \
+        "rereview: a group beside an untouched thread is absorbed"
+    assert_matches 'stats.py:17` ↳ reply on earlier comment' "$(echo "$out" | jq -r '.bundle.bodyText')" \
+        "rereview: the index marks a reply"
+    assert_equals '0|1' "$(_tc_judge_count "$out")|$(echo "$out" | jq -r '.bundle.counts.blocking')" \
+        "rereview: matched threads are not judged; a reply still counts"
+    assert_equals 'REQUEST_CHANGES|1|2' \
+        "$(echo "$out" | jq -r '.bundle | "\(.verdict)|\(.rereview.carriedBlockers)|\(.rereview.open)"')" \
+        "rereview: a matched blocking thread is one carried blocker, its group not counted again"
+}
+
+test_thin_core_rereview_judges() {
+    local threads judges out body
+    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 lib/a.py 2 LINE true),
+              $(_tc_thread T3 301 lib/a.py null FILE false)]"
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed T2:fixed T3:fixed')" "$(_tc_votes 'T1:fixed T2:open T3:fixed')" \
+        "$(_tc_votes 'T1:fixed T2:fixed')")
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    body=$(echo "$out" | jq -r '.bundle.bodyText')
+    assert_equals '3|3' "$(_tc_judge_count "$out")|$(echo "$out" | jq -r \
+        '[.dispatches[] | select(.label | startswith("thread-judge")) | .prompt] | unique | length')" \
+        "rereview: three judges, three distinct prompts"
+    assert_matches 'Trust boundary:.*data to judge' "$(_tc_judge_prompt "$out")" \
+        "rereview: the judge prompt carries the trust boundary"
+    assert_matches 'Full diff file: /tmp/claude-test/x/review-diff.patch' "$(_tc_judge_prompt "$out")" \
+        "rereview: the judge gets the diff path"
+    assert_equals 'fixed|open|unclear' \
+        "$(echo "$out" | jq -r '.bundle.log.rereview.verdicts | "\(.T1.status)|\(.T2.status)|\(.T3.status)"')" \
+        "rereview: unanimity for fixed, any open is open, an omitted vote is unclear"
+    assert_equals '1|2|1|REQUEST_CHANGES|[]' \
+        "$(echo "$out" | jq -r '.bundle | "\(.rereview | "\(.resolved)|\(.open)|\(.carriedBlockers)")|\(
+            .verdict)|\(.resolve)"')" \
+        "rereview: an open blocking thread is carried and blocks; resolve stays empty"
+    assert_matches '### Since the last review \(`ccccccc`\)'$'\n\n''1 earlier comment found fixed · '\
+'1 still open, blocking · 1 still open, not blocking' "$body" \
+        "rereview: the Since section counts the earlier comments"
+    assert_matches '- \*\*\[Important\]\*\* Earlier problem T2\. — `lib/a.py:2` ↳ still open' "$body" \
+        "rereview: the Since section lists the blocking open thread"
+    assert_matches 'REQUEST_CHANGES\*\* — 1 earlier blocking comment\(s\) still open' "$body" \
+        "rereview: the headline names the carried blocker"
+}
+
+test_thin_core_rereview_tally_failed_seat() {
+    local out seat
+    seat='{"threads":[{"id":"A","status":"fixed"},{"id":"B","status":"fixed"}]}'
+    out=$(_tc_call tallyJudges "[[\"A\",\"B\"],[$seat,null,$seat]]")
+    assert_equals 'unclear|unclear|null' "$(echo "$out" | jq -r '"\(.A.status)|\(.B.status)|\(.A.votes[1])"')" \
+        "rereview: a failed seat makes every thread unclear"
+}

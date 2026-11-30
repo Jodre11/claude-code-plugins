@@ -70,9 +70,9 @@
                   "severity": { "enum": ["Critical", "Important", "Suggestion"] },
                   "blocking": { "type": "boolean" },
                   "verdict_relevant": { "type": "boolean", "description": "Equals blocking: a blocking finding is what drives REQUEST_CHANGES." },
-                  "posting": { "enum": ["inline", "table", "drop"], "description": "inline (a comment, or a body note when fileless), the Dependency Freshness table, or nowhere." },
-                  "annotation": { "type": ["string", "null"] },
-                  "filtered": { "enum": ["rule-source", "severity-unreachable"], "description": "rule-source: dropped for citing a CLAUDE.md outside the repo; severity-unreachable: a static Critical not on its allow-list, posted non-blocking." },
+                  "posting": { "enum": ["inline", "table", "drop", "reply"], "description": "inline (a comment, or a body note when fileless), the Dependency Freshness table, nowhere, or (a re-review) a reply on an earlier thread." },
+                  "annotation": { "type": ["string", "null"], "description": "pre-existing, or missed (a re-review's Important outside the delta, posted non-blocking)." },
+                  "filtered": { "enum": ["rule-source", "severity-unreachable", "outside-delta", "already-open"], "description": "rule-source: dropped for citing a CLAUDE.md outside the repo; severity-unreachable: a static Critical not on its allow-list, posted non-blocking; outside-delta: a re-review's non-blocking finding on a line not changed since the last review, dropped; already-open: a re-review's finding an untouched open thread already raises, dropped." },
                   "origin": { "type": "string", "description": "Where a finding moved to the body pointed (file:line outside the diff)." },
                   "rule_id": { "type": "string" },
                   "file": { "type": "string" },
@@ -127,7 +127,49 @@
                   "output": { "type": "object" }
                 }
               }
+            },
+            "rereview": {
+              "type": "object",
+              "description": "A re-review only: the args' sizes and delta state, the step-2 matches, each judge seat's raw output, the per-thread verdicts with their votes, and the counts behind bundle.rereview.",
+              "additionalProperties": false,
+              "properties": {
+                "args": { "type": "object" },
+                "matches": { "type": "array" },
+                "judges": { "type": "array" },
+                "verdicts": { "type": "object" },
+                "counts": { "type": "object" }
+              }
             }
+          }
+        },
+        "replies": {
+          "type": "array",
+          "description": "A re-review's replies into earlier threads whose code moved; empty on a first review.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["inReplyTo", "body", "fallback"],
+            "properties": {
+              "inReplyTo": { "type": "integer", "minimum": 1, "description": "The thread's first comment databaseId." },
+              "body": { "type": "string" },
+              "fallback": { "type": "object", "description": "The comment (same shape as comments[]) posted as a new thread if the thread is resolved or gone." }
+            }
+          }
+        },
+        "resolve": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Thread node ids to resolve after the review is submitted. Always empty until thread resolution ships."
+        },
+        "rereview": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resolved", "open", "carriedBlockers"],
+          "description": "A re-review only: earlier threads found fixed, still open, and still open and blocking.",
+          "properties": {
+            "resolved": { "type": "integer", "minimum": 0 },
+            "open": { "type": "integer", "minimum": 0 },
+            "carriedBlockers": { "type": "integer", "minimum": 0 }
           }
         },
         "native": {

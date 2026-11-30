@@ -37,6 +37,8 @@ Severity is uniform `Suggestion` ("staleness is a smell, not a defect"). Every f
 
 Run `python3 --version`. If absent, emit `Skipped — python3 not available on PATH.` and stop. If it reports a version below 3.9, emit `Skipped — python3 ≥3.9 required.` and stop. Python 3.9 and 3.10 are fine: the engine checks everything but `pyproject.toml` dependencies there, and says so itself in a `note` tuple (see Output). The engine ships in the plugin's `bin/` directory (on PATH as `housekeeper-freshness`); if `command -v housekeeper-freshness` is empty, emit `Skipped — housekeeper-freshness not available on PATH.` and stop.
 
+Run only the commands this file lists. Do not probe for Python features yourself (for example `python3 -c "import tomllib"`): the engine checks what it needs and reports a missing feature in a `note` tuple.
+
 ## Tool invocation
 
 The temp-dir contract (`includes/static-analysis-context.md` §4) is satisfied by the `Use <path> for temporary files.` line in your prompt. The dispatcher resolves the absolute path before dispatching — you receive a concrete literal path (e.g. `/tmp/claude-5bf0f026-…/`), not an environment variable. Read the path from that line and use it directly in all Bash commands. If the line is entirely absent from your prompt, report the omission and stop.
@@ -88,6 +90,8 @@ If any Bash call in the invocation sequence is **denied** (permission denied, ho
 - Do NOT emit `Skipped — …` for a denied/failed invocation. The `Skipped` prefix is reserved exclusively for legitimate tool-absence scenarios: `python3 not available on PATH`, `python3 ≥3.9 required`, or `housekeeper-freshness not available on PATH`.
 - Do NOT substitute a manual dependency analysis from trained knowledge under any circumstance. If the engine cannot run, the only permitted output is the FAILED status line. Fabricating dependency information violates the "engine is the sole source of truth" contract and produces misleading findings that cannot be verified.
 - Stop immediately after emitting the FAILED line. Do not attempt retries, alternative approaches, or partial results.
+
+The invocation sequence is the commands this file lists: `python3 --version`, `command -v housekeeper-freshness`, the fallback `git diff` and `printf` writes, and the engine run. A denied command outside that list is not a failure of the sequence: carry on with the listed steps and run the engine.
 
 ## Output
 

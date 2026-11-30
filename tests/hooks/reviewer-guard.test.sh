@@ -43,6 +43,22 @@ else
     bad "reviewer deny reason drifted: $out"
 fi
 
+# A command the walk cannot screen is not a git mutation, and its reason says so (#171: a housekeeper's extra
+# python3 -c probe was reported as a git command, and the agent abandoned its run).
+want_exec="READ-ONLY REVIEWER VIOLATION: \"ruff-reviewer\" is a code-review specialist and may run only commands"
+want_exec+=" this guard can screen. Blocked an inline or stdin program (such as python3 -c or bash -c), eval, a hidden"
+want_exec+=" command substitution, an env or wrapper option, an unlisted environment assignment, or an awk or sed"
+want_exec+=" program that runs a command or writes a file. Run only the commands your agent file lists; this denial"
+want_exec+=" ends this command only, so carry on with those steps."
+for c in 'python3 -c "import tomllib"' 'bash -c true' 'eval true' 'env -S "git status"'; do
+    out=$(run "$c" agent-test-1 "$REVIEWER")
+    if [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" 2>/dev/null)" == "$want_exec" ]]; then
+        ok "an unscreenable command gets the unscreened-command reason: $c"
+    else
+        bad "unscreened-command reason missing or drifted for $c: $out"
+    fi
+done
+
 expect deny "a namespaced reviewer is denied git commit"       'git commit -m x'         "$REVIEWER"
 expect deny "a bare reviewer type is denied git commit"        'git commit -m x'         ruff-reviewer
 expect none "code-analysis (retired) gets no decision"         'git -C /repo push'       code-analysis

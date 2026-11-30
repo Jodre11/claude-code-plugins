@@ -42,6 +42,13 @@ msg="READ-ONLY REVIEWER VIOLATION: \"${reviewer_type}\" is a code-review special
 msg+=" the repository. Blocked mutating git command. Reviewers report findings only — describe the change"
 msg+=" in the finding's 'Suggested fix:' field; never apply it. See the READ-ONLY MANDATE in"
 msg+=" includes/static-analysis-context.md."
+# The walk's other denials are not git mutations: a command it cannot screen. Their message says so, and tells the
+# agent that the denial ends that command only, so a reviewer does not abandon its listed steps over an extra probe.
+msg_exec="READ-ONLY REVIEWER VIOLATION: \"${reviewer_type}\" is a code-review specialist and may run only commands"
+msg_exec+=" this guard can screen. Blocked an inline or stdin program (such as python3 -c or bash -c), eval, a hidden"
+msg_exec+=" command substitution, an env or wrapper option, an unlisted environment assignment, or an awk or sed"
+msg_exec+=" program that runs a command or writes a file. Run only the commands your agent file lists; this denial"
+msg_exec+=" ends this command only, so carry on with those steps."
 
 # A reviewer never commits, so it has no use for the commit-message heredoc carve-out: a command that
 # strip_commit_heredoc would change is denied, whatever git subcommand the walk finds.
@@ -159,7 +166,7 @@ reset_stage() {
 # end_stage: a shell or interpreter run as a command whose program never came reads it from stdin.
 end_stage() {
     if (( prog_need )); then
-        hook_deny "$msg"
+        hook_deny "$msg_exec"
     fi
     reset_stage
 }
@@ -192,7 +199,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
     # A live command substitution inside "…" stays one word, so the commands in it are hidden from the walk.
     # shellcheck disable=SC2016  # a literal $( is matched
     if [[ "$w" == *'`'* || ( "$w" == *'$('* && "$word_m" != *d* ) ]]; then
-        hook_deny "$msg"
+        hook_deny "$msg_exec"
     fi
 
     if (( ! GW_ACTIVE && ! cfg_value )); then
@@ -213,12 +220,12 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 continue
             fi
             if [[ "$w" =~ $ASSIGN_RE ]]; then
-                _assignment_ok "$w" || hook_deny "$msg"
+                _assignment_ok "$w" || hook_deny "$msg_exec"
                 continue
             fi
             if [[ "$w" == -* ]]; then
                 case "$wrap:$w" in
-                    env:--split-string*|env:-S*|env:-[A-Za-z]*S*) hook_deny "$msg" ;;
+                    env:--split-string*|env:-S*|env:-[A-Za-z]*S*) hook_deny "$msg_exec" ;;
                     env:-u|env:--unset|env:-C|env:--chdir|sudo:-u|sudo:-g|sudo:-C|sudo:-h|sudo:-p|sudo:-U|\
                     sudo:-r|sudo:-t|sudo:-D) wrap_skip=1 ;;
                 esac
@@ -238,7 +245,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
 
         if (( at_cmd )); then
             if [[ "$w" =~ $ASSIGN_RE ]]; then
-                _assignment_ok "$w" || hook_deny "$msg"
+                _assignment_ok "$w" || hook_deny "$msg_exec"
                 continue
             fi
             if (( keep_skip )); then
@@ -254,7 +261,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
             fi
             keep_opts=""
             case "$base" in
-                eval) hook_deny "$msg" ;;
+                eval) hook_deny "$msg_exec" ;;
                 export|declare|typeset|readonly|local)
                     decl=1 ;;
                 command|builtin|exec|time|nohup|noglob|nocorrect)
@@ -267,7 +274,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
             esac
             at_cmd=0
         elif (( decl )) && [[ "$w" =~ $ASSIGN_RE ]]; then
-            _assignment_ok "$w" || hook_deny "$msg"
+            _assignment_ok "$w" || hook_deny "$msg_exec"
             continue
         fi
         # A shell or interpreter runs a program this walk cannot see unless the program is a file. Before that file
@@ -280,10 +287,10 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
             else
                 # A program from stdin, or a URL or package specifier (data:, https:, npm:, jsr:...) in any case.
                 case "$w" in
-                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty) hook_deny "$msg" ;;
+                    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*|/dev/tty) hook_deny "$msg_exec" ;;
                 esac
                 if [[ "$(_lower "$w")" =~ ^[a-z][a-z0-9+.-]*: ]]; then
-                    hook_deny "$msg"
+                    hook_deny "$msg_exec"
                 fi
                 if [[ "$prog" == sh ]]; then
                     if [[ "$w" =~ $SHELL_OPT_RE || "$w" == --norc || "$w" == --noprofile || "$w" == --login \
@@ -292,7 +299,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     elif [[ "$w" =~ $SHELL_OPT_VALUE_RE ]]; then
                         prog_skip=1
                     elif [[ "$w" == -* || "$w" == +* ]]; then
-                        hook_deny "$msg"
+                        hook_deny "$msg_exec"
                     else
                         prog=""
                         prog_need=0
@@ -305,10 +312,10 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                         -B|-I|-u|-E|-s|-S|-q|-O|-OO|-b|-bb|-P)
                             case "$prog_name" in
                                 python*|pypy*) ;;
-                                *) hook_deny "$msg" ;;
+                                *) hook_deny "$msg_exec" ;;
                             esac ;;
                         -*)
-                            hook_deny "$msg" ;;
+                            hook_deny "$msg_exec" ;;
                         *)
                             # deno and bun take a subcommand first. run, test and task keep the check armed for
                             # the file operand and a file path runs that file; any other subcommand (eval, repl,
@@ -320,7 +327,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                                         */*|*.*)
                                             prog=""
                                             prog_need=0 ;;
-                                        *) hook_deny "$msg" ;;
+                                        *) hook_deny "$msg_exec" ;;
                                     esac ;;
                                 *)
                                     prog=""
@@ -344,7 +351,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     *) prog_text="$w" ;;
                 esac
                 case "$prog_text" in
-                    *system*|*getline*|*'|'*) hook_deny "$msg" ;;
+                    *system*|*getline*|*'|'*) hook_deny "$msg_exec" ;;
                 esac
             else
                 # sed: only the program forms _sed_safe accepts. The program is -e's value (separate, bundled as -ne,
@@ -372,7 +379,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                     case "$w" in
                         --posix|--debug|--quiet|--silent|--regexp-extended|--null-data|--separate|--unbuffered|\
                         --line-length=*) ;;
-                        -*) hook_deny "$msg" ;;
+                        -*) hook_deny "$msg_exec" ;;
                         *)
                             if (( ! sed_have )); then
                                 prog_text="$w"
@@ -382,7 +389,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 fi
                 if (( prog_set )); then
                     sed_have=1
-                    _sed_safe "$prog_text" || hook_deny "$msg"
+                    _sed_safe "$prog_text" || hook_deny "$msg_exec"
                 fi
             fi
         fi
@@ -391,7 +398,7 @@ for el in ${SW_WORDS[@]+"${SW_WORDS[@]}"}; do
                 pwsh|powershell|bunx|pnpx)
                     # PowerShell's options share no syntax with the POSIX allowlist, and bunx and pnpx fetch and run
                     # a package; a reviewer has no use for either.
-                    hook_deny "$msg" ;;
+                    hook_deny "$msg_exec" ;;
                 bash|sh|zsh|dash|ksh|mksh|yash|ash|hush|msh|fish|tcsh|csh)
                     # busybox is not listed: its next word is the applet, which this case then classifies.
                     prog="sh"

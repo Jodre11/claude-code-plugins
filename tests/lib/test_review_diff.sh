@@ -340,6 +340,133 @@ test_review_diff_failure_leaves_no_stale_artifact() {
     rm -rf "$work" "$out"
 }
 
+# --- The re-review delta (seventh argument) -------------------------------------------------------------------------
+
+# Build the delta fixture: 'main' holds f.txt (l1..l20); 'feature' commits LAST (f.txt lines 3 and 5 changed, g.txt
+# added), then HEAD (line 5 changed again, line 15 changed, line 10 deleted). Echoes "<repoDir> <lastSha> <headSha>".
+_rd_make_delta_fixture() {
+    local work
+    work=$(mktemp -d)
+    _rd_init "$work"
+    _rd_seq 20 > "$work/f.txt"
+    git -C "$work" add f.txt
+    git -C "$work" commit -qm base
+    git -C "$work" checkout -q -b feature
+    sed -i.bak -e 's/^l3$/L3/' -e 's/^l5$/L5/' "$work/f.txt"
+    rm -f "$work/f.txt.bak"
+    printf 'g\n' > "$work/g.txt"
+    git -C "$work" add f.txt g.txt
+    git -C "$work" commit -qm last
+    local last
+    last=$(git -C "$work" rev-parse HEAD)
+    sed -i.bak -e 's/^L5$/LL5/' -e 's/^l15$/L15/' -e '/^l10$/d' "$work/f.txt"
+    rm -f "$work/f.txt.bak"
+    git -C "$work" add f.txt
+    git -C "$work" commit -qm head
+    printf '%s %s %s\n' "$work" "$last" "$(git -C "$work" rev-parse HEAD)"
+}
+
+test_review_diff_delta_linear_fixup() {
+    local work last head out stdout
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    stdout=$("$(_rd_helper)" prepare "$work" main "$head" false "" "$out" "$last")
+    assert_equals $'file_count=2\ndelta_count=1' "$stdout" "review-diff delta: prints file_count then delta_count"
+    assert_equals $'Changed lines:\nf.txt: near 3, 3, near 5, 5, near 10, near 14, 14\ng.txt: 1' \
+        "$(cat "$out/changed-lines.txt")" \
+        "review-diff delta: the pull request block is unchanged by the seventh argument"
+    assert_equals $'Changed lines:\nf.txt: near 5, 5, near 10, near 14, 14' "$(cat "$out/delta-lines.txt")" \
+        "review-diff delta: only lines changed since the last review, g.txt omitted"
+    rm -rf "$work" "$out"
+}
+
+test_review_diff_delta_rebase_excludes_base_lines() {
+    local work last head out
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    git -C "$work" checkout -q main
+    printf 'other\n' > "$work/other.txt"
+    sed -i.bak -e 's/^l19$/B19/' "$work/f.txt"
+    rm -f "$work/f.txt.bak"
+    git -C "$work" add f.txt other.txt
+    git -C "$work" commit -qm advance
+    git -C "$work" checkout -q feature
+    git -C "$work" rebase -q main
+    head=$(git -C "$work" rev-parse HEAD)
+    "$(_rd_helper)" prepare "$work" main "$head" false "" "$out" "$last" >/dev/null
+    assert_equals $'Changed lines:\nf.txt: near 5, 5, near 10, near 14, 14' "$(cat "$out/delta-lines.txt")" \
+        "review-diff delta: a rebase's base-only lines (f.txt:18, other.txt) stay out of the delta"
+    rm -rf "$work" "$out"
+}
+
+test_review_diff_delta_merge_from_base() {
+    local work last head out base
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    git -C "$work" checkout -q main
+    printf 'other\n' > "$work/other.txt"
+    git -C "$work" add other.txt
+    git -C "$work" commit -qm advance
+    base=$(git -C "$work" rev-parse main)
+    git -C "$work" checkout -q feature
+    git -C "$work" merge -q --no-edit main
+    head=$(git -C "$work" rev-parse HEAD)
+    "$(_rd_helper)" prepare "$work" "$base" "$head" false "" "$out" "$last" >/dev/null
+    assert_equals $'Changed lines:\nf.txt: near 5, 5, near 10, near 14, 14' "$(cat "$out/delta-lines.txt")" \
+        "review-diff delta: a merge from the base adds nothing to the delta"
+    rm -rf "$work" "$out"
+}
+
+test_review_diff_delta_same_head_is_empty() {
+    local work last head out stdout
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    stdout=$("$(_rd_helper)" prepare "$work" main "$head" false "" "$out" "$head")
+    assert_equals $'file_count=2\ndelta_count=0' "$stdout" \
+        "review-diff delta: re-run on the same head → delta_count=0"
+    assert_equals 'Changed lines:' "$(cat "$out/delta-lines.txt")" "review-diff delta: same head → an empty block"
+    rm -rf "$work" "$out"
+}
+
+test_review_diff_delta_unavailable() {
+    local work last head out stdout rc
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    set +e
+    stdout=$("$(_rd_helper)" prepare "$work" main "$head" false "" "$out" "cccccccccccccccccccccccccccccccccccccccc")
+    rc=$?
+    set -e
+    assert_equals '0' "$rc" "review-diff delta: an unknown last-review commit still exits 0"
+    assert_equals $'file_count=2\ndelta_count=unavailable' "$stdout" "review-diff delta: unknown commit → unavailable"
+    [[ -e "$out/delta-lines.txt" ]] && fail "review-diff delta: unavailable writes no block" "delta-lines.txt exists" \
+        || pass "review-diff delta: unavailable writes no block"
+    rm -rf "$work" "$out"
+}
+
+test_review_diff_delta_stale_block_removed() {
+    local work last head out stdout
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    "$(_rd_helper)" prepare "$work" main "$head" false "" "$out" "$last" >/dev/null
+    stdout=$("$(_rd_helper)" prepare "$work" main "$head" false "" "$out")
+    assert_equals 'file_count=2' "$stdout" "review-diff delta: no seventh argument → one line, as before"
+    [[ -e "$out/delta-lines.txt" ]] && fail "review-diff delta: a first review removes a stale block" "still there" \
+        || pass "review-diff delta: a first review removes a stale block"
+    rm -rf "$work" "$out"
+}
+
+test_review_diff_delta_rejects_bad_sha() {
+    local work last head out rc
+    read -r work last head < <(_rd_make_delta_fixture)
+    out=$(mktemp -d)
+    set +e
+    "$(_rd_helper)" prepare "$work" main "$head" false "" "$out" "HEAD~1" >/dev/null 2>&1
+    rc=$?
+    set -e
+    assert_equals '1' "$rc" "review-diff delta: a last-review value that is not 40-hex is refused"
+    rm -rf "$work" "$out"
+}
+
 test_review_diff_rejects_emit() {
     local work feat empty out rc
     read -r work feat empty < <(_rd_make_divergent_fixture)

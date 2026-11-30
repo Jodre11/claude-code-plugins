@@ -8,15 +8,25 @@
 # miscount a line or mis-anchor a deletion, and review-core posts only on the lines the block names.
 #
 # Subcommand:
-#   prepare <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir]
+#   prepare <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir] [lastReviewSha]
 #       Construct the review diff with the syntax <emptyTreeMode> dictates (two-arg when true, as the empty-tree
 #       base has no merge-base; three-dot otherwise) and write three artifacts into <outDir>:
 #         <outDir>/review-diff.patch   the full diff, pinned to <headSha>
 #         <outDir>/changed-files.txt   one repo-relative changed path per line, in diff order
 #         <outDir>/changed-lines.txt   the `Changed lines:` block, with its trailing blank line
-#       Prints exactly one line, `file_count=<n>` (the line count of changed-files.txt); an empty diff prints
-#       `file_count=0` and exits 0. Any failure exits 1, writes nothing, and removes the three artifacts an earlier
-#       run left in <outDir>.
+#       Prints `file_count=<n>` (the line count of changed-files.txt); an empty diff prints `file_count=0` and exits
+#       0. Any failure exits 1, writes nothing, and removes the artifacts an earlier run left in <outDir>.
+#
+#       With <lastReviewSha> (a re-review) it also writes
+#         <outDir>/delta-lines.txt     a `Changed lines:` block holding, for each file of changed-lines.txt, only the
+#                                      tokens that also changed between <lastReviewSha> and <headSha>
+#       and prints a second line, `delta_count=<n>` (files in the delta block). The second diff is two-arg
+#       (`<lastReviewSha> <headSha>`, both commits on the pull request's head, defined after a rebase too), with the
+#       same pins and walk; intersecting with the pull request's own tokens removes what a merge from the base brought
+#       in. A `near N` token survives when both walks have it; a file left with no token is omitted, and a deleted
+#       file is kept when both walks delete it. When <lastReviewSha> is not a commit in the repository it prints
+#       `delta_count=unavailable` and writes no delta block; it makes no network call. Every run removes an earlier
+#       run's delta-lines.txt first, so a first review never sees one.
 #
 # Output dir: <outDir arg>, else ${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}. The pipeline passes the session temp dir
 # (/tmp/claude-<session-id>/); a passed <outDir> is created with mode 0700 and refused when it is a symlink or another
@@ -64,7 +74,8 @@ _on_exit() {
         rm -f "${_TMP_FILES[@]}"
     fi
     if [[ $rc -ne 0 && -n "$_CLEAN_DIR" ]]; then
-        rm -f "$_CLEAN_DIR/review-diff.patch" "$_CLEAN_DIR/changed-files.txt" "$_CLEAN_DIR/changed-lines.txt"
+        rm -f "$_CLEAN_DIR/review-diff.patch" "$_CLEAN_DIR/changed-files.txt" "$_CLEAN_DIR/changed-lines.txt" \
+            "$_CLEAN_DIR/delta-lines.txt"
     fi
 }
 trap _on_exit EXIT
@@ -221,9 +232,97 @@ END {
 }
 '
 
+# The delta intersection; see the header comment. Reads the pull request's block (-v pr=) and the since-last-review
+# block (its argument); writes the delta block to stdout. A block line is `<path>: <tokens>` or
+# `<path> (deleted): near 1`, split at its last ": " as review-core splits it.
+# shellcheck disable=SC2016  # an awk program
+_INTERSECT='
+function split_line(line, parts,    i, p) {
+    p = 0
+    for (i = length(line) - 1; i >= 1; i--) {
+        if (substr(line, i, 2) == ": ") { p = i; break }
+    }
+    if (p == 0) return 0
+    parts["path"] = substr(line, 1, p - 1)
+    parts["rest"] = substr(line, p + 2)
+    return 1
+}
+# expand <rest> into set[key] = 1 and, when ord is given, ordered keys; keys are "a" n or "n" n.
+function expand(rest, set, ord, has_ord,    toks, nt, t, i, lo, hi, k, cnt) {
+    cnt = 0
+    if (rest ~ /^\(/) return 0
+    nt = split(rest, toks, /, */)
+    for (i = 1; i <= nt; i++) {
+        t = toks[i]
+        gsub(/^ +| +$/, "", t)
+        if (t ~ /^near [0-9]+$/) {
+            k = "n" substr(t, 6) + 0
+            if (!(k in set)) { set[k] = 1; if (has_ord) ord[++cnt] = k }
+        } else if (t ~ /^[0-9]+-[0-9]+$/) {
+            lo = substr(t, 1, index(t, "-") - 1) + 0
+            hi = substr(t, index(t, "-") + 1) + 0
+            for (; lo <= hi; lo++) {
+                k = "a" lo
+                if (!(k in set)) { set[k] = 1; if (has_ord) ord[++cnt] = k }
+            }
+        } else if (t ~ /^[0-9]+$/) {
+            k = "a" (t + 0)
+            if (!(k in set)) { set[k] = 1; if (has_ord) ord[++cnt] = k }
+        }
+    }
+    return cnt
+}
+BEGIN {
+    while ((rc = (getline line < pr)) > 0) {
+        if (line == "Changed lines:" || line == "") continue
+        if (!split_line(line, parts)) continue
+        prn++
+        prpath[prn] = parts["path"]
+        prrest[prn] = parts["rest"]
+    }
+    if (rc < 0) { print "review-diff: cannot read the changed-lines block" > "/dev/stderr"; exit 2 }
+    close(pr)
+}
+$0 != "Changed lines:" && $0 != "" {
+    if (split_line($0, parts)) since[parts["path"]] = parts["rest"]
+}
+END {
+    print "Changed lines:"
+    for (i = 1; i <= prn; i++) {
+        p = prpath[i]
+        if (!(p in since)) continue
+        if (p ~ / \(deleted\)$/) { print p ": " prrest[i]; continue }
+        delete want
+        delete ord
+        delete have
+        n = expand(prrest[i], want, ord, 1)
+        expand(since[p], have, ord, 0)
+        out = ""
+        k = 1
+        while (k <= n) {
+            if (!(ord[k] in have)) { k++; continue }
+            if (substr(ord[k], 1, 1) == "n") {
+                tok = "near " substr(ord[k], 2)
+                k++
+            } else {
+                j = k
+                while (j < n && ((ord[j + 1]) in have) && substr(ord[j + 1], 1, 1) == "a" \
+                    && substr(ord[j + 1], 2) + 0 == substr(ord[j], 2) + 1) j++
+                tok = (j - k >= 2) ? substr(ord[k], 2) "-" substr(ord[j], 2) : substr(ord[k], 2)
+                if (j - k == 1) tok = tok ", " substr(ord[j], 2)
+                k = j + 1
+            }
+            out = (out == "") ? tok : (out ", " tok)
+        }
+        if (out != "") print p ": " out
+    }
+    print ""
+}
+'
+
 cmd_prepare() {
     local repo_dir="${1:-}" base="${2:-}" head_sha="${3:-}" empty_tree_mode="${4:-}"
-    local path_scope="${5:-}" out_dir="${6:-}" passed_out_dir=false
+    local path_scope="${5:-}" out_dir="${6:-}" last_sha="${7:-}" passed_out_dir=false
 
     if [[ -n "$out_dir" ]]; then
         passed_out_dir=true
@@ -238,7 +337,7 @@ cmd_prepare() {
     fi
 
     [[ -n "$repo_dir" && -n "$base" && -n "$head_sha" && -n "$empty_tree_mode" ]] \
-        || _die "prepare requires <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir]"
+        || _die "prepare requires <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir] [lastReviewSha]"
 
     git -C "$repo_dir" rev-parse --show-toplevel >/dev/null 2>&1 \
         || _die "not a git repo: $repo_dir"
@@ -255,6 +354,10 @@ cmd_prepare() {
         true|false) : ;;
         *) _die "emptyTreeMode must be 'true' or 'false', got: $empty_tree_mode" ;;
     esac
+
+    if [[ -n "$last_sha" ]]; then
+        [[ "$last_sha" =~ ^[0-9a-f]{40}$ ]] || _die "last review SHA is not a 40-hex string: $last_sha"
+    fi
 
     # Path scope validation mirrors the pipeline prose: charset plus an explicit directory-traversal guard. Passed to
     # `git diff -- <pathspec>` verbatim.
@@ -274,6 +377,8 @@ cmd_prepare() {
         mkdir -p "$out_dir" || _die "cannot create output dir: $out_dir"
     fi
     _CLEAN_DIR="$out_dir"
+    # An earlier re-review's delta must never be read as this run's.
+    rm -f "$out_dir/delta-lines.txt"
 
     # Build the range argument deterministically from the mode. This is the whole point of the helper: the syntax is
     # chosen here, in code, never by a model. Two-arg is the ONE legitimate case (empty-tree base has no history for a
@@ -322,7 +427,35 @@ cmd_prepare() {
     mv -f "$files_tmp" "$out_dir/changed-files.txt" || _die "cannot write $out_dir/changed-files.txt"
     mv -f "$lines_tmp" "$out_dir/changed-lines.txt" || _die "cannot write $out_dir/changed-lines.txt"
 
+    local delta=''
+    if [[ -n "$last_sha" ]]; then
+        if git -C "$repo_dir" cat-file -e "${last_sha}^{commit}" 2>/dev/null; then
+            local since_patch since_files since_lines delta_tmp
+            _tmp since.patch since_patch
+            _tmp since-files.txt since_files
+            _tmp since-lines.txt since_lines
+            _tmp delta-lines.txt delta_tmp
+            # Two-arg on purpose: both ends are commits on the pull request's head, and a tree diff is defined even
+            # when a rebase or force-push left <lastReviewSha> off the head's history.
+            git -c core.quotePath=false -C "$repo_dir" diff "${pins[@]}" "$last_sha" "$head_sha" \
+                ${scope[@]+"${scope[@]}"} > "$since_patch" || _die "git diff failed (since last review)"
+            git -c core.quotePath=false -C "$repo_dir" diff --name-only "${pins[@]}" "$last_sha" "$head_sha" \
+                ${scope[@]+"${scope[@]}"} > "$since_files" || _die "git diff failed (since last review, name-only)"
+            quoted=$(grep -m 1 '^"' "$since_files" || true)
+            [[ -z "$quoted" ]] || _die "unsupported path (git quotes it): $quoted"
+            LC_ALL=C awk -v files="$since_files" "$_WALK" "$since_patch" > "$since_lines" \
+                || _die "could not build the since-last-review block"
+            LC_ALL=C awk -v pr="$out_dir/changed-lines.txt" "$_INTERSECT" "$since_lines" > "$delta_tmp" \
+                || _die "could not build the delta block"
+            delta=$(grep -c ': ' "$delta_tmp" || true)
+            mv -f "$delta_tmp" "$out_dir/delta-lines.txt" || _die "cannot write $out_dir/delta-lines.txt"
+        else
+            delta=unavailable
+        fi
+    fi
+
     printf 'file_count=%s\n' "$count"
+    [[ -z "$delta" ]] || printf 'delta_count=%s\n' "$delta"
 }
 
 main() {

@@ -169,11 +169,12 @@ test_plugin_file_references_resolve() {
 }
 
 # Every code-review-suite:<name> reference must name an agent, skill or command that exists.
-# A urn:code-review-suite:<name> is an identifier (the finding schema's $id), not a component.
+# A urn:code-review-suite:<name> is an identifier (the finding schema's $id), not a component, and
+# code-review-suite:blocking is the blocking comment marker (`<!-- code-review-suite:blocking -->`).
 test_code_review_suite_names_resolve() {
     local cr="$REPO_ROOT/plugins/code-review-suite" name
     while IFS= read -r name; do
-        [[ "$name" == urn:* ]] && continue
+        [[ "$name" == urn:* || "$name" == code-review-suite:blocking ]] && continue
         name="${name#code-review-suite:}"
         if [[ -f "$cr/agents/$name.md" || -f "$cr/commands/$name.md" || -d "$cr/skills/$name" \
             || -f "$cr/workflows/$name.js" ]]; then

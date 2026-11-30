@@ -516,6 +516,32 @@ test_thin_core_receipt_empty_tree_and_scope() {
         "$(echo "$out" | jq -r '.bundle.bodyText')" "receipt: an empty-tree review and its path scope"
 }
 
+test_thin_core_blocking_marker() {
+    local nat out blocking plain
+    nat='[{"file":"stats.py","line":17,"summary":"Off by one.","failure_scenario":"x","severity":"important"},
+          {"file":"lib/a.py","line":2,"summary":"Vague name.","failure_scenario":"x","severity":"nit"}]'
+    out=$(_tc_run "$(_tc_args)" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
+    blocking=$(echo "$out" | jq -r '.bundle.comments[] | select(.path == "stats.py") | .body')
+    plain=$(echo "$out" | jq -r '.bundle.comments[] | select(.path == "lib/a.py") | .body')
+    assert_matches $'\n\n<!-- code-review-suite:blocking -->\n\n<!-- code-review-suite -->$' "$blocking" \
+        "blocking marker: a blocking comment carries it as the paragraph before the review marker"
+    assert_not_matches 'code-review-suite:blocking' "$plain" "blocking marker: a non-blocking comment has none"
+    assert_matches $'\n\n<!-- code-review-suite -->$' "$plain" "blocking marker: the review marker stays last"
+    nat='[{"file":"stats.py","line":17,"summary":"Off by one.","failure_scenario":"x","severity":"important"},
+          {"file":"stats.py","line":18,"summary":"Vague name.","failure_scenario":"x","severity":"nit"}]'
+    out=$(_tc_run "$(_tc_args)" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
+    assert_matches 'code-review-suite:blocking' "$(echo "$out" | jq -r '.bundle.comments[0].body')" \
+        "blocking marker: a group with any blocking member carries it"
+}
+
+test_thin_core_blocking_marker_not_for_unlisted_critical() {
+    local specs out
+    specs='{"ruff":[{"file":"lib/a.py","line":2,"rule_id":"E999","severity":"Critical","description":"Odd.","suggested_fix":"Fix."}]}'
+    out=$(_tc_run "$(_tc_args)" "$(_tc_native_text '[]')" "$specs")
+    assert_not_matches 'code-review-suite:blocking' "$(echo "$out" | jq -r '.bundle.comments[0].body')" \
+        "blocking marker: an off-allow-list static Critical is not blocking, so has none"
+}
+
 test_thin_core_none_carries_static_comments() {
     local specs out
     specs='{"ruff":[{"file":"lib/a.py","line":2,"rule_id":"E501","severity":"Important","description":"Line too long.","suggested_fix":"Wrap."}]}'

@@ -58,9 +58,9 @@ schema. The host's Stage 2 "review the diff yourself" branch is deleted.
 A thread's blocking status must be read back on the next review, and the rendered severity does not carry it: a
 static Critical off the tool's allow-list renders as `**Critical** — not blocking (…)` (`workflows/review-core.js`
 `renderCommentBody`), and a co-located group's header takes its first member's severity whatever its `blocking`
-(`renderGroupBody`). `renderComments` therefore adds the line `<!-- code-review-suite:blocking -->` immediately before
-the review marker of every comment whose group has a blocking member. The review marker itself is unchanged, so
-every existing marker check still matches.
+(`renderGroupBody`). `renderComments` therefore adds `<!-- code-review-suite:blocking -->` as the paragraph before
+the review marker of every comment whose group has a blocking member. Every body still ends with a blank line and
+the unchanged review marker, so every existing marker check still matches.
 
 A comment posted before this change has no such line. For those, `blocking` is read from the first line: a leading
 `**Critical**` or `**Important**` with no ` — ` suffix on that line is blocking; anything else is not.

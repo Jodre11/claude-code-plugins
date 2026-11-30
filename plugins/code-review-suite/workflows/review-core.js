@@ -25,6 +25,7 @@ export const meta = {
 // /address-pr-comments or /review-gh-pr can tell the suite's own posts from anything else the
 // same login posted. An HTML comment, so GitHub does not display it.
 const REVIEW_MARKER = '<!-- code-review-suite -->'
+const BLOCKING_MARKER = '<!-- code-review-suite:blocking -->'
 
 // FINDING_SHAPE — the canonical `finding` def, inlined. A file-local const is permitted in the
 // sandbox (only import()/$ref are not); the parity test flattens the canonical
@@ -603,9 +604,12 @@ function wordCount(s) {
     return t ? t.split(/\s+/).length : 0
 }
 
-// Append the review marker to a body review-core renders for posting.
-function withMarker(s) {
-    return `${s}\n\n${REVIEW_MARKER}`
+// Append the review marker to a body review-core renders for posting. A blocking comment also carries
+// BLOCKING_MARKER as the paragraph before it, so a later re-review can read the comment's blocking status back
+// (`review-post threads`); the rendered severity cannot carry it (an off-allow-list Critical is not blocking).
+// Every body still ends with a blank line and the review marker.
+function withMarker(s, blocking = false) {
+    return blocking ? `${s}\n\n${BLOCKING_MARKER}\n\n${REVIEW_MARKER}` : `${s}\n\n${REVIEW_MARKER}`
 }
 
 // ---------------------------------------------------------------------------
@@ -687,14 +691,19 @@ function locOf(f) {
 function renderComments(postedFindings) {
     const comments = []
     for (const g of groupColocated(postedFindings.filter(f => !isFileless(f)))) {
-        const f = g[0]
-        if (f.line > 0) {
-            comments.push({ path: f.file, line: f.line, side: sideFor(f.line), body: withMarker(renderGroupBody(g)) })
-        } else {
-            comments.push({ path: f.file, subjectType: 'file', body: withMarker(renderGroupBody(g)) })
-        }
+        comments.push(groupComment(g))
     }
     return comments
+}
+
+// The comment one co-located group posts as: a line comment for a positive line, else file-level. A re-review
+// also uses it as a reply's fallback, so the fallback is exactly what a first review would post.
+function groupComment(g) {
+    const f = g[0]
+    const body = withMarker(renderGroupBody(g), g.some(m => m.blocking === true))
+    return f.line > 0
+        ? { path: f.file, line: f.line, side: sideFor(f.line), body }
+        : { path: f.file, subjectType: 'file', body }
 }
 
 // One compact index line per anchorable group; fileless findings go to the body notes.

@@ -93,12 +93,13 @@ A new read-only subcommand:
 review-post threads --repo <owner/name> --pr <n>
 ```
 
-It pages every `reviewThreads` page of the pull request and prints one JSON array of the suite's own **unresolved**
-threads: a thread whose first comment's author is the viewer (`viewerDidAuthor`), whose first comment's body carries
-the review marker, and whose `isResolved` is false. Each entry:
+It pages every `reviewThreads` page of the pull request and prints one JSON array of the suite's own threads: a
+thread whose first comment's author is the viewer (`viewerDidAuthor`) and whose first comment's body carries the
+review marker. Resolved threads are included with `isResolved: true`; review-core uses them only for the step-1
+guard below and otherwise ignores them. Each entry:
 
 ```json
-{ "id": "<thread node id>", "rootId": <first comment databaseId>, "isOutdated": false,
+{ "id": "<thread node id>", "rootId": <first comment databaseId>, "isResolved": false, "isOutdated": false,
   "path": "src/a.ts", "line": 42, "subjectType": "LINE", "viewerCanResolve": true,
   "severity": "Important", "blocking": true, "body": "<first comment body, cut to 2000 characters>",
   "replies": [ { "author": "login", "body": "<cut to 1000 characters>" } ] }
@@ -112,9 +113,10 @@ the review marker, and whose `isResolved` is false. Each entry:
 `/review-doctor` prints a rule for `review-post threads *` (read-only, like `gh pr view *`). `publish` keeps its
 per-review prompt.
 
-A thread the author resolved is not returned. Resolving is the author's call; if the problem is still there, native's
-rerun raises it again and it posts as a new thread, matching Stage 3's existing rule for a resolved thread whose
-issue persists.
+A thread the author resolved is not judged, matched or counted. Resolving is the author's call; if the problem is
+still there, native's rerun raises it again and it posts as a new thread, matching Stage 3's existing rule for a
+resolved thread whose issue persists. That new finding still blocks when the resolved thread did (step 1), so
+resolving a blocking thread without changing the code does not clear the block.
 
 ### review-core: the re-review rules
 
@@ -137,7 +139,9 @@ verdict, four steps run in order.
    - in the delta: unchanged;
    - outside the delta, not blocking: `posting: 'drop', filtered: 'outside-delta'`, logged only;
    - outside the delta, Important: posted with `blocking: false` and `annotation: 'missed'`, which renders as
-     `**Important** — Missed in the last review; not blocking this re-review`;
+     `**Important** — Missed in the last review; not blocking this re-review`; except that one at the spot of an
+     earlier blocking thread, open or resolved (a LINE thread within `CLUSTER_WINDOW` of its pre-anchor line, or a
+     FILE thread on its file), keeps blocking, since the last review did not miss it;
    - outside the delta, Critical (only an allow-listed static Critical can be): unchanged, still blocking.
 
    Housekeeper table rows are unaffected.

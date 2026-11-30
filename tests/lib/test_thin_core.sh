@@ -950,3 +950,18 @@ test_thin_core_rereview_unchanged_file_not_judged() {
             .bundle.rereview.carriedBlockers)|\(.bundle.verdict)"')" \
         "rereview: an unchanged file's blocking thread stays open and blocks, whatever the judges would say"
 }
+
+test_thin_core_rereview_resolved_blocker_still_blocks() {
+    local nat threads out
+    nat='[{"file":"stats.py","line":12,"summary":"Same old bug.","failure_scenario":"x","severity":"important"},
+          {"file":"stats.py","line":40,"summary":"Elsewhere.","failure_scenario":"x","severity":"important"}]'
+    threads="[$(_tc_thread R1 101 stats.py 13 LINE true | jq -c '.isResolved = true')]"
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
+    assert_equals 'true:-|false:missed' \
+        "$(echo "$out" | jq -r '[.bundle.log.findings[] | "\(.blocking):\(.annotation // "-")"] | join("|")')" \
+        "rereview: an outside Important at an author-resolved blocking thread keeps blocking; elsewhere it is missed"
+    assert_equals 'REQUEST_CHANGES|0|0|0' \
+        "$(echo "$out" | jq -r '.bundle | "\(.verdict)|\(.rereview.open)|\(.rereview.carriedBlockers)"')|$(
+            _tc_judge_count "$out")" \
+        "rereview: a resolved thread is neither judged nor counted open, but its re-found problem blocks"
+}

@@ -13,9 +13,10 @@
 #       --event APPROVE|REQUEST_CHANGES|COMMENT --plan <path>
 #   review-post threads --repo <owner/name> --pr <n>
 #
-# `threads` is read-only: it prints one JSON array of the suite's own unresolved review threads (first comment by the
-# viewer and carrying the review marker), each {id, rootId, isOutdated, path, line, subjectType, viewerCanResolve,
-# severity, blocking, body, replies, repliesTruncated}. `line` is null for an outdated or file thread; `body` is cut
+# `threads` is read-only: it prints one JSON array of the suite's own review threads (first comment by the viewer
+# and carrying the review marker), resolved ones included so a re-review can tell an author-resolved blocker from
+# noise, each {id, rootId, isResolved, isOutdated, path, line, subjectType, viewerCanResolve, severity, blocking,
+# body, replies, repliesTruncated}. `line` is null for an outdated or file thread; `body` is cut
 # to 2000 characters and each of the first 99 replies to 1000. `blocking` is true when the body carries the blocking
 # marker, or (for a comment posted before that marker existed) when its first line opens with **Critical** or
 # **Important** and has no " — " qualifier. A GitHub failure exits 2 with {"error":"github",...}.
@@ -463,15 +464,14 @@ cmd_publish() {
 }
 
 # _threads_entry: jq filter turning one reviewThreads node (comments page included) into a `threads` entry, or
-# nothing when the thread is resolved or not the suite's own.
+# nothing when the thread is not the suite's own.
 readonly _THREADS_ENTRY='
     def cut($n): if length > $n then .[0:$n] else . end;
     (.comments.nodes[0] // null) as $root
-    | select(.isResolved == false and $root != null and $root.viewerDidAuthor == true
-        and ($root.body | contains($marker)))
+    | select($root != null and $root.viewerDidAuthor == true and ($root.body | contains($marker)))
     | ($root.body | split("\n")[0]) as $first
     | ([$first | capture("^\\*\\*(?<s>Critical|Important|Suggestion)\\*\\*") | .s] | .[0]) as $sev
-    | {id, rootId: $root.databaseId, isOutdated, path,
+    | {id, rootId: $root.databaseId, isResolved: (.isResolved == true), isOutdated, path,
        line: (if .isOutdated or .subjectType == "FILE" then null else .line end),
        subjectType, viewerCanResolve,
        severity: $sev,
@@ -481,7 +481,7 @@ readonly _THREADS_ENTRY='
        replies: [.comments.nodes[1:][] | {author: (.author.login // null), body: (.body | cut(1000))}],
        repliesTruncated: (.comments.pageInfo.hasNextPage == true)}'
 
-# cmd_threads: prints the suite's own unresolved review threads on the pull request as one JSON array.
+# cmd_threads: prints the suite's own review threads on the pull request as one JSON array.
 cmd_threads() {
     local repo='' cursor='null' page more q out='[]'
     PR=''

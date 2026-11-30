@@ -486,9 +486,10 @@ test_rp_threads_filters_and_parses() {
     _rp_threads_run "$d"
     assert_equals 0 "$RP_RC" "review-post threads: exits 0"
     assert_equals 'c1' "$(_rp_req "$d" 2 '.variables.after')" "review-post threads: pages every reviewThreads page"
-    assert_equals 'A,B,C,G' "$(jq -r 'map(.id) | join(",")' <<<"$RP_OUT")" \
-        "review-post threads: drops resolved, other authors' and unmarked threads"
-    assert_equals 'A:Suggestion:true:12|B:Important:true:null|C:Critical:false:null|G:null:false:5' \
+    assert_equals 'A:false,B:false,C:false,D:true,G:false' \
+        "$(jq -r 'map("\(.id):\(.isResolved)") | join(",")' <<<"$RP_OUT")" \
+        "review-post threads: keeps resolved threads, flagged; drops other authors' and unmarked threads"
+    assert_equals 'A:Suggestion:true:12|B:Important:true:null|C:Critical:false:null|D:Important:true:3|G:null:false:5' \
         "$(jq -r 'map("\(.id):\(.severity):\(.blocking):\(.line)") | join("|")' <<<"$RP_OUT")" \
         "review-post threads: severity, blocking (marker or legacy first line) and line"
     assert_equals '100|1|dev:why?|true|false' \

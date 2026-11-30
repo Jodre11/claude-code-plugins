@@ -335,7 +335,7 @@ const all = [...nativeFindings, ...staticFindings]
 // Re-review steps 1 and 2 (delta scope, then collisions with the open threads) rewrite `posting` in place, so the
 // lists below see their result. With no re-review, nothing changes.
 const deltaChanged = rr && rr.delta !== null ? parseChangedLines(rr.delta) : null
-if (rr && deltaChanged) scopeToDelta(all, deltaChanged)
+if (rr && deltaChanged) scopeToDelta(all, deltaChanged, [...rr.threads, ...rr.resolved])
 const matches = rr ? matchThreads(all, rr.threads, deltaChanged ?? changedLines) : []
 const surfaced = all.filter(f => f.posting === 'inline')
 const replied = all.filter(f => f.posting === 'reply')
@@ -374,6 +374,7 @@ if (rr) {
             lastReviewSha: rr.lastReviewSha,
             delta: rr.delta === null ? 'unavailable' : `${Object.keys(deltaChanged).length} file(s)`,
             priorThreads: rr.threads.length,
+            resolvedThreads: rr.resolved.length,
             notes: rr.notes,
         },
         matches: matches.map(m => ({
@@ -508,15 +509,17 @@ function readRereviewArgs(a) {
     else if (a.deltaLinesBlock !== null && a.deltaLinesBlock !== undefined) {
         notes.push('deltaLinesBlock is not a string or null; the whole change is in scope')
     }
-    let threads = []
+    let valid = []
     if (Array.isArray(a.priorThreads)) {
-        threads = a.priorThreads.filter(isPriorThread)
-        const bad = a.priorThreads.length - threads.length
+        valid = a.priorThreads.filter(isPriorThread)
+        const bad = a.priorThreads.length - valid.length
         if (bad) notes.push(`${bad} malformed prior thread(s) ignored`)
     } else if (a.priorThreads !== undefined && a.priorThreads !== null) {
         notes.push('priorThreads is not an array; no earlier threads are judged')
     }
-    return { lastReviewSha: a.lastReviewSha, delta, threads, notes }
+    const threads = valid.filter(t => t.isResolved !== true)
+    const resolved = valid.filter(t => t.isResolved === true)
+    return { lastReviewSha: a.lastReviewSha, delta, threads, resolved, notes }
 }
 
 // One `review-post threads` entry with the fields the re-review reads.
@@ -529,25 +532,39 @@ function isPriorThread(t) {
         && (t.subjectType === 'LINE' || t.subjectType === 'FILE')
         && typeof t.blocking === 'boolean'
         && typeof t.body === 'string'
+        && (t.isResolved === undefined || typeof t.isResolved === 'boolean')
 }
 
 // Step 1, in place: a surfaced finding outside the delta is dropped unless it blocks; an outside Important posts
 // as missed and not blocking; an outside Critical (only an allow-listed static one blocks) is unchanged. A finding
 // is in the delta when its file is and its pre-anchor line is a delta line; a file-level one when its file is; a
-// fileless one never.
-function scopeToDelta(findings, delta) {
+// fileless one never. An outside Important at the spot of an earlier blocking thread (open or resolved) keeps
+// blocking: the last review flagged it too, so it was not missed, and resolving a thread without changing the code
+// must not clear the block.
+function scopeToDelta(findings, delta, earlier = []) {
     for (const f of findings) {
         if (f.posting !== 'inline') continue
         if (inDelta(f, delta)) continue
         if (!f.blocking) {
             f.posting = 'drop'
             f.filtered = 'outside-delta'
-        } else if (f.severity === 'Important') {
+        } else if (f.severity === 'Important' && !atEarlierBlocker(f, earlier)) {
             f.blocking = false
             f.annotation = 'missed'
         }
     }
     return findings
+}
+
+// True when an earlier blocking thread sits where the finding points: a LINE thread within CLUSTER_WINDOW of its
+// pre-anchor line, or a FILE thread on its file. An outdated thread has no line and matches nothing.
+function atEarlierBlocker(f, threads) {
+    const file = (f.file ?? '').trim()
+    const named = Number.isInteger(f.namedLine) ? f.namedLine : f.line
+    return threads.some(t => t.blocking === true && t.path === file && (
+        t.subjectType === 'FILE'
+        || (named > 0 && t.isOutdated !== true && Number.isInteger(t.line)
+            && Math.abs(t.line - named) <= CLUSTER_WINDOW)))
 }
 
 function inDelta(f, delta) {

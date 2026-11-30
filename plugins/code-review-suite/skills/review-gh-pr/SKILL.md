@@ -834,7 +834,7 @@ gh pr view "$ARGUMENTS" --json headRefOid -q '.headRefOid'
 Compare against Stage 1 data:
 - **Threads now resolved that were open before**: Check the author's reply — they may have addressed the concern. Drop any planned replies (per the open-thread-only rule in Stage 5).
 - **New commits pushed**: handled by Class B.2 at Stage 6, which warns before the confirmation prompt. The review stays anchored to the analysed `$HEAD_SHA` and is not re-evaluated: the bundle is sealed.
-- **New comments added**: Adjust planned comments to avoid duplicates or stale feedback.
+- **New comments added**: Adjust the replies and standalone comments Stage 3 planned, to avoid duplicates or stale feedback. The bundle's comments are sealed: never drop or edit them.
 
 If the plan changes materially, present the updated findings table to the user before proceeding.
 
@@ -1083,7 +1083,12 @@ the draft. It prints one JSON object:
 - **Exit 0:** published. Announce it as Class A describes. A line GitHub refused was moved to
   file level (`demoted`); a comment GitHub refused at every level is kept in the review body
   under `Not anchored` (`unanchored`); a reply whose thread was gone is in `skippedReplies`. No
-  finding is dropped.
+  finding is dropped. When `unanchoredInBody` is `false` the body had no room for them: print
+  each `unanchored` entry's `path` and `body` beneath the announce line, so the user still sees it.
+- **Exit 2, `"error": "submit_unknown"`:** GitHub did not answer the submit, and the review's
+  state could not be read, so it may already be public. Do NOT retry. Print
+  `> GitHub did not confirm the review was submitted. Check PR #N before re-running: if the review is not there, a draft visible only to you remains, and the next run clears it.`
+  and stop.
 - **Exit 2, `"error": "pending_review_exists"`:** the user already has a draft review on this
   pull request in GitHub, and GitHub allows one. Print
   `> You have a draft review on PR #N in GitHub. Submit or discard it there, then re-run.`
@@ -1097,7 +1102,8 @@ the draft. It prints one JSON object:
   ```
 
   Offer `[c]` only when `$FINAL_VERDICT` is not already `COMMENT`. The default (Enter) is `n`.
-  `r` re-runs the same command (always safe: the helper clears its own leftover); `c` re-runs
+  `r` re-runs the same command (safe: nothing was submitted, and the helper clears its own
+  leftover); `c` re-runs
   it with `--event COMMENT` and provenance `user chose COMMENT after GitHub refused
   <FINAL_VERDICT>`.
 - **Exit 1:** the plan or the arguments are malformed; nothing was posted. Show the message,

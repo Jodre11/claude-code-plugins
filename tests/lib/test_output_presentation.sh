@@ -282,7 +282,7 @@ test_host_documents_file_level_comments() {
         pass "host documents file-level comment posting: skills/review-gh-pr/SKILL.md"
     else
         fail "host documents file-level comment posting: skills/review-gh-pr/SKILL.md" \
-            "Stage 5 must carry bundle comments with subjectType: \"file\" into the plan, and Class C must publish it with review-post publish"
+            "Stage 5 must carry subjectType: \"file\" comments into the plan; Class C must publish it with review-post"
     fi
 }
 

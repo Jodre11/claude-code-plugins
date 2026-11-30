@@ -31,7 +31,8 @@
 #      whose thread is not found, or that GitHub refuses, is `skippedReplies`. A reply never becomes a new thread.
 #   6. Unanchored comments go into a `### Not anchored` section inserted before the body's review marker
 #      (updatePullRequestReview), cut at the last whole entry with `…and N more` if the body would pass
-#      BODY_LIMIT characters. This is the only change ever made to the body.
+#      BODY_LIMIT characters. This is the only change ever made to the body. If not even the section's header fits,
+#      the body is left alone and `unanchored` carries each comment's body, with `unanchoredInBody: false`.
 #   7. Submit (submitPullRequestReview with the event).
 #
 # GitHub's answers, probed on a scratch pull request on 2026-11-30:
@@ -48,8 +49,10 @@
 #
 # Every other failure (authentication, network, an unexpected error, a refused submit) deletes the pending review
 # and exits 2 with GitHub's message. A submit that errors is first checked: a review whose state is no longer
-# PENDING was submitted, and counts as success. A failed delete is reported as `draftRemains: true`; the next
-# publish clears it. Re-running the same command after a failure is therefore always safe.
+# PENDING was submitted, and counts as success. When neither the submit nor that state read gets an answer, the
+# review may already be public: publish leaves it, exits 2 with {"error":"submit_unknown","review":<id>} and does not
+# delete, so a retry cannot post it twice. A failed delete is reported as `draftRemains: true`; the next publish
+# clears it. After any other failure, re-running the same command is safe.
 #
 # A secondary-rate-limit response (HTTP 403 or 429 whose body names the secondary rate limit) is retried after its
 # Retry-After header, or 60 seconds without one, at most three times per call.
@@ -230,22 +233,28 @@ _add_thread() {
     printf '%s' "$RESP_BODY" | jq -e '.data.addPullRequestReviewThread.thread.id' >/dev/null
 }
 
-# _not_anchored_body <body> <unanchored-json>: the body with the Not anchored section inserted before the marker.
+# _not_anchored_body <body> <unanchored-json>: prints {body, inBody}: the body with the Not anchored section inserted
+# before the marker, or the body unchanged with inBody false when not even the section's header and its "…and N more"
+# would fit within BODY_LIMIT (the unanchored comments are then reported in the JSON only).
 _not_anchored_body() {
-    jq -rn --arg body "$1" --argjson u "$2" --arg marker "$MARKER" --argjson limit "$BODY_LIMIT" '
+    jq -cn --arg body "$1" --argjson u "$2" --arg marker "$MARKER" --argjson limit "$BODY_LIMIT" '
         def strip_marker:
             if endswith($marker) then .[0:(length - ($marker | length))] | sub("\\s+$"; "") else . end;
         def more($k): if $k > 0 then "\n\n…and \($k) more" else "" end;
         (if ($body | endswith($marker)) then "\n\n" + $marker else "" end) as $tail
         | [$u[] | "#### `" + .path + "`\n\n" + (.body | strip_marker)] as $entries
         | ($entries | length) as $n
-        # Keep entries while the body, the entry, the "…and N more" for the rest and the marker still fit.
-        | reduce range(0; $n) as $i ({text: (($body | strip_marker) + "\n\n### Not anchored"), kept: 0, full: false};
-            if .full then .
-            elif ((.text + "\n\n" + $entries[$i] + more($n - $i - 1) + $tail) | length) <= $limit
-            then .text += "\n\n" + $entries[$i] | .kept += 1
-            else .full = true end)
-        | .text + more($n - .kept) + $tail
+        | (($body | strip_marker) + "\n\n### Not anchored") as $head
+        | if (($head + more($n) + $tail) | length) > $limit then {body: $body, inBody: false}
+          else
+            # Keep entries while the body, the entry, the "…and N more" for the rest and the marker still fit.
+            reduce range(0; $n) as $i ({text: $head, kept: 0, full: false};
+                if .full then .
+                elif ((.text + "\n\n" + $entries[$i] + more($n - $i - 1) + $tail) | length) <= $limit
+                then .text += "\n\n" + $entries[$i] | .kept += 1
+                else .full = true end)
+            | {body: (.text + more($n - .kept) + $tail), inBody: true}
+          end
     '
 }
 
@@ -276,8 +285,10 @@ cmd_publish() {
     trap 'rm -rf "$TMP_DIR"' EXIT
 
     local q body pr_id pending cleared='null' n i c path line side demoted='[]' unanchored='[]'
-    local threads=0 replies=0 skipped='[]' map reply_id tid new_body state url vars
+    local threads=0 replies=0 skipped='[]' map reply_id tid new_body state url vars in_body=true submit_answered
     body=$(jq -r '.body' "$plan")
+    # The marker is how a later run recognises a draft this one leaves behind; bundle.bodyText always ends with it.
+    [[ "$body" == *"$MARKER"* ]] || body="$body"$'\n\n'"$MARKER"
 
     # 1. Clear the way.
     q='query($o:String!,$n:String!,$pr:Int!){ repository(owner:$o,name:$n){ pullRequest(number:$pr){ id
@@ -311,7 +322,8 @@ cmd_publish() {
         fi
         _fail create
     fi
-    REVIEW_ID=$(printf '%s' "$RESP_BODY" | jq -r '.data.addPullRequestReview.pullRequestReview.id')
+    REVIEW_ID=$(printf '%s' "$RESP_BODY" | jq -r '.data.addPullRequestReview.pullRequestReview.id // empty')
+    [[ -n "$REVIEW_ID" ]] || _fail create
 
     # 3–4. Comments, in plan order.
     n=$(jq '(.comments // []) | length' "$plan")
@@ -371,19 +383,27 @@ cmd_publish() {
     # 6. Not anchored.
     if [[ "$unanchored" != '[]' ]]; then
         new_body=$(_not_anchored_body "$body" "$unanchored")
-        q='mutation($r:ID!,$b:String!){ updatePullRequestReview(input:{pullRequestReviewId:$r,body:$b}){
-            pullRequestReview{ id } } }'
-        _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg b "$new_body" '{r: $r, b: $b}')")" || _fail update
-        _has_errors && _fail update
+        in_body=$(printf '%s' "$new_body" | jq '.inBody')
+        new_body=$(printf '%s' "$new_body" | jq -r '.body')
+        if [[ "$in_body" == true ]]; then
+            q='mutation($r:ID!,$b:String!){ updatePullRequestReview(input:{pullRequestReviewId:$r,body:$b}){
+                pullRequestReview{ id } } }'
+            _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg b "$new_body" '{r: $r, b: $b}')")" \
+                || _fail update
+            _has_errors && _fail update
+        fi
     fi
 
     # 7. Submit.
     q='mutation($r:ID!,$e:PullRequestReviewEvent!){ submitPullRequestReview(input:{pullRequestReviewId:$r,event:$e}){
         pullRequestReview{ url } } }'
-    if _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg e "$event" '{r: $r, e: $e}')")" && ! _has_errors; then
+    submit_answered=true
+    _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg e "$event" '{r: $r, e: $e}')")" || submit_answered=false
+    if [[ "$submit_answered" == true ]] && ! _has_errors; then
         url=$(printf '%s' "$RESP_BODY" | jq -r '.data.submitPullRequestReview.pullRequestReview.url')
     else
-        local saved_status="$RESP_STATUS" saved_body="$RESP_BODY" saved_stderr="$RESP_STDERR"
+        # GitHub may have submitted the review even though the call failed: read its state before cleaning up.
+        local saved_status="$RESP_STATUS" saved_body="$RESP_BODY" saved_stderr="$RESP_STDERR" msg
         q='query($r:ID!){ node(id:$r){ ... on PullRequestReview{ state url } } }'
         if _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" '{r: $r}')")" && ! _has_errors; then
             state=$(printf '%s' "$RESP_BODY" | jq -r '.data.node.state // ""')
@@ -394,13 +414,21 @@ cmd_publish() {
             url=$(printf '%s' "$RESP_BODY" | jq -r '.data.node.url')
         else
             RESP_STATUS="$saved_status" RESP_BODY="$saved_body" RESP_STDERR="$saved_stderr"
+            if [[ "$submit_answered" == false && -z "$state" ]]; then
+                # Neither the submit nor the state read answered: the review may be public. Deleting or retrying
+                # could post it twice, so leave it and say so.
+                msg=$(_errmsg)
+                jq -n --arg m "$msg" --arg r "$REVIEW_ID" '{error: "submit_unknown", message: $m, review: $r}'
+                exit 2
+            fi
             _fail submit
         fi
     fi
 
     jq -n --arg url "$url" --argjson t "$threads" --argjson r "$replies" --argjson d "$demoted" \
-        --argjson u "$unanchored" --argjson s "$skipped" --argjson c "$cleared" \
-        '{url: $url, threads: $t, replies: $r, demoted: $d, unanchored: [$u[] | {path}], skippedReplies: $s,
+        --argjson u "$unanchored" --argjson s "$skipped" --argjson c "$cleared" --argjson ib "$in_body" \
+        '{url: $url, threads: $t, replies: $r, demoted: $d,
+          unanchored: (if $ib then [$u[] | {path}] else $u end), unanchoredInBody: $ib, skippedReplies: $s,
           cleared: $c}'
 }
 

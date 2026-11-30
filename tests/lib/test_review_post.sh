@@ -348,7 +348,64 @@ test_rp_bodies_reach_github_byte_for_byte() {
     _rp_add "$d" "$_rp_submit_ok"
     _rp_run "$d" "$plan"
     assert_equals "$want" "$(_rp_req "$d" 3 '.variables.b')" "review-post: a comment body reaches GitHub unchanged"
-    assert_equals "$want" "$(_rp_req "$d" 2 '.variables.b')" "review-post: the review body reaches GitHub unchanged"
+    assert_equals "$want"$'\n\n'"$_RP_MARKER" "$(_rp_req "$d" 2 '.variables.b')" \
+        "review-post: the review body reaches GitHub unchanged, the marker appended"
     assert_equals "a b/é.py" "$(_rp_req "$d" 3 '.variables.p')" "review-post: a path reaches GitHub unchanged"
+    rm -rf "$d"
+}
+
+test_rp_unanswered_submit_is_left_alone() {
+    local d plan
+    d=$(_rp_setup)
+    plan=$(_rp_plan "$d" '{"body":"B"}')
+    _rp_add "$d" "$(_rp_preflight)"
+    _rp_add "$d" "$_rp_created"
+    _rp_add "$d" '' '502 Bad Gateway'
+    _rp_add "$d" '' '502 Bad Gateway'
+    _rp_run "$d" "$plan"
+    assert_equals '2|submit_unknown|PRR_1|4' \
+        "$RP_RC|$(jq -r '"\(.error)|\(.review)"' <<<"$RP_OUT")|$(_rp_calls "$d")" \
+        "review-post: a submit nobody can confirm is reported and never deleted, so a retry cannot post twice"
+    rm -rf "$d"
+}
+
+test_rp_section_left_out_when_the_body_is_full() {
+    local d plan
+    d=$(_rp_setup)
+    plan=$(_rp_plan "$d" "$(jq -cn --arg m "$_RP_MARKER" '{
+        body: (("x" * 65510) + "\n\n" + $m), comments: [{path: "b.py", subjectType: "file", body: "lost"}]}')")
+    _rp_add "$d" "$(_rp_preflight)"
+    _rp_add "$d" "$_rp_created"
+    _rp_add "$d" "$_rp_thread_null"
+    _rp_add "$d" "$_rp_submit_ok"
+    _rp_run "$d" "$plan"
+    assert_equals '0|false|lost|4' \
+        "$RP_RC|$(jq -r '"\(.unanchoredInBody)|\(.unanchored[0].body)"' <<<"$RP_OUT")|$(_rp_calls "$d")" \
+        "review-post: with no room for the section the review still posts and the JSON carries the comment"
+    rm -rf "$d"
+}
+
+test_rp_body_always_carries_the_marker() {
+    local d plan
+    d=$(_rp_setup)
+    plan=$(_rp_plan "$d" '{"body":"B"}')
+    _rp_add "$d" "$(_rp_preflight)"
+    _rp_add "$d" "$_rp_created"
+    _rp_add "$d" "$_rp_submit_ok"
+    _rp_run "$d" "$plan"
+    assert_equals $'B\n\n'"$_RP_MARKER" "$(_rp_req "$d" 2 '.variables.b')" \
+        "review-post: a body without the marker gets it, so a leftover draft stays recognisable"
+    rm -rf "$d"
+}
+
+test_rp_missing_review_id_fails_at_create() {
+    local d plan
+    d=$(_rp_setup)
+    plan=$(_rp_plan "$d" '{"body":"B","comments":[{"path":"a.py","line":1,"side":"RIGHT","body":"x"}]}')
+    _rp_add "$d" "$(_rp_preflight)"
+    _rp_add "$d" '{"data":{"addPullRequestReview":{"pullRequestReview":null}}}'
+    _rp_run "$d" "$plan"
+    assert_equals '2|create|2' "$RP_RC|$(jq -r '.stage' <<<"$RP_OUT")|$(_rp_calls "$d")" \
+        "review-post: a create that returns no review id fails there, before any thread call"
     rm -rf "$d"
 }

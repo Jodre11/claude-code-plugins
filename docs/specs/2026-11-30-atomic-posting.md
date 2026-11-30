@@ -123,7 +123,9 @@ plan: valid JSON, a non-empty `body`, every comment with a `path` and a `body` a
 Any failure in steps 2–7 that is not a per-comment refusal (authentication, network, a malformed response, a
 `submit` refusal such as `APPROVE` on the reviewer's own pull request) deletes the pending review and exits 2 with
 GitHub's message. If `submit` returns an error, the helper first reads the review's state: a review that is in fact
-`SUBMITTED` counts as success. If the delete itself fails, the JSON says a draft remains, visible only to the user,
+`SUBMITTED` counts as success; when neither the submit nor that read gets an answer, the review may be public, so
+the helper deletes nothing and exits 2 with `submit_unknown`, and the skill tells the user to check the pull request
+rather than retry. If the delete itself fails, the JSON says a draft remains, visible only to the user,
 which the next `publish` clears. A failed `publish` therefore leaves nothing public, and re-running the same command
 is always safe.
 

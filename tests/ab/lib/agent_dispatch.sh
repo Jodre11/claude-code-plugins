@@ -68,7 +68,7 @@ agent_dispatch_build_user_message() {
     local source_yaml="$fixture_dir/source.yaml"
     local changed_lines="$fixture_dir/diff/changed-lines.txt"
     # PR-A diff artifacts. The orchestrator writes all three and always names
-    # them in the prompt (review-pipeline.md Step 2.85 / 2.9). We emit a path
+    # them in the prompt (review-pipeline.md Step 2.2 / 2.9). We emit a path
     # line only for artifacts the fixture actually carries — pointing a line at
     # a missing file would send a consumer down its git-diff fallback, the wrong
     # signal for a gate. Fixture paths are absolute (callers pass $_AB_FIXTURE_DIR

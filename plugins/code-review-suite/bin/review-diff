@@ -1,32 +1,82 @@
 #!/usr/bin/env bash
-# review-diff — deterministic diff construction for code-review-suite.
+# review-diff — deterministic diff facts for code-review-suite.
 #
-# The two-arg-vs-three-dot diff-syntax choice was previously model-executed
-# prose. An orchestrator could silently pick two-arg `git diff $BASE $HEAD`
-# against an un-rebased branch, which reports the stale base's newer commits as
-# spurious deletions (the finance-erp PR #593 incident: 11 files/157 deletions
-# measured vs GitHub's true 4 files/0 deletions). Moving the choice into
-# deterministic, unit-tested shell makes the syntax non-negotiable.
+# Two pieces of review preparation used to be model-executed prose, and both now live here. The two-arg-vs-three-dot
+# syntax choice: an orchestrator that hand-ran two-arg `git diff $BASE $HEAD` against an un-rebased branch reported
+# the stale base's newer commits as spurious deletions (the finance-erp PR #593 incident: 11 files/157 deletions
+# measured vs GitHub's true 4 files/0 deletions). And the `Changed lines:` block: a model walking the patch could
+# miscount a line or mis-anchor a deletion, and review-core posts only on the lines the block names.
 #
 # Subcommand:
-#   emit <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir]
-#       Construct the review diff using the syntax dictated by <emptyTreeMode>
-#       (two-arg when true — the empty-tree base has no merge-base; three-dot
-#       otherwise) and write two artifacts into <outDir>:
-#         <outDir>/review-diff.patch   — the full diff, pinned to <headSha>
-#         <outDir>/changed-files.txt   — one repo-relative changed path per line
-#       Prints <outDir> on success. Exits non-zero and writes nothing on any
-#       validation failure.
+#   prepare <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir]
+#       Construct the review diff with the syntax <emptyTreeMode> dictates (two-arg when true, as the empty-tree
+#       base has no merge-base; three-dot otherwise) and write three artifacts into <outDir>:
+#         <outDir>/review-diff.patch   the full diff, pinned to <headSha>
+#         <outDir>/changed-files.txt   one repo-relative changed path per line, in diff order
+#         <outDir>/changed-lines.txt   the `Changed lines:` block, with its trailing blank line
+#       Prints exactly one line, `file_count=<n>` (the line count of changed-files.txt); an empty diff prints
+#       `file_count=0` and exits 0. Any failure exits 1, writes nothing, and removes the three artifacts an earlier
+#       run left in <outDir>.
 #
-# Output dir: <outDir arg>, else ${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}
-# The pipeline passes the session temp dir (/tmp/claude-<session-id>/) as
-# <outDir>; a passed <outDir> is created with mode 0700 and refused when it is
-# a symlink or another user owns it, because /tmp is shared.
+# Output dir: <outDir arg>, else ${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}. The pipeline passes the session temp dir
+# (/tmp/claude-<session-id>/); a passed <outDir> is created with mode 0700 and refused when it is a symlink or another
+# user owns it, because /tmp is shared. Stale artifacts are removed only from a directory that passes those checks.
+# Each artifact is written under a temporary name in <outDir> and renamed into place once every step has succeeded.
+#
+# Pinned git output. Both diff calls run with -c core.quotePath=false and --no-color --no-ext-diff --no-textconv
+# --no-relative --src-prefix=a/ --dst-prefix=b/ -M --unified=3 --submodule=short, so user config (color.ui,
+# diff.noprefix, diff.mnemonicPrefix, diff.external, diff.renames, diff.context, diff.relative, diff.submodule) cannot
+# change what the walk sees. -M also matches GitHub, which counts a rename as one file. A path git still C-quotes
+# (one holding a control character, `"` or `\`) is refused with "unsupported path".
+#
+# File identity. The Nth `diff --git` header of the patch is the Nth line of changed-files.txt: both calls use the
+# same options, so the order matches, and a count mismatch exits 1. The path therefore never comes from a header,
+# which covers renames, mode-only changes, binary files and paths with spaces, and gives a deleted file its original
+# path.
+#
+# The walk (one awk program). Lines between a `diff --git` header and the file's first `@@` are header lines; only
+# `deleted file mode` matters there. A hunk header is `@@ -A[,B] +C[,D] @@` (git omits a count of 1). In a hunk,
+# new_line is the new-side number of the next new-side line and anchor is the deletion anchor:
+#   @@ header        new_line = C; anchor = max(C, 1)
+#   ` ` context      new_line += 1; anchor = new_line   (a deletion after this line sits before line new_line)
+#   `+` added        record new_line; new_line += 1     (the anchor does not move)
+#   `-` deleted      open a deletion run at anchor      (new_line does not move)
+#   `\ No newline…`  ignored
+# A run is recorded as `near <anchor>` when the next new-side line of its hunk arrives. A run with no new-side line
+# after it in its hunk (with --unified=3, only at end of file) anchors to the last new-side line before it,
+# `near <new_line - 1>`; when the hunk has no new-side line at all (the file was emptied but kept), it adds nothing.
+# A repeated `near N` in one file keeps its first position.
+#
+# Serialisation, one line per changed file, in diff order:
+#   <path> (deleted): near 1            a `deleted file mode` header (binary deletions too); hunks ignored
+#   <path>: (empty — rename only)       no added line and no anchor (pure rename, mode-only, binary add or modify)
+#   <path>: 12-14, 17, near 22          otherwise: tokens in walk order, runs of three or more consecutive added lines
+#                                       collapsed to N-M; a `near` token never joins a range and ends a run
 set -euo pipefail
+
+# The directory whose stale artifacts a failed run removes; set only once the directory is trusted.
+_CLEAN_DIR=""
+_TMP_FILES=()
+
+_on_exit() {
+    local rc=$?
+    if [[ ${#_TMP_FILES[@]} -gt 0 ]]; then
+        rm -f "${_TMP_FILES[@]}"
+    fi
+    if [[ $rc -ne 0 && -n "$_CLEAN_DIR" ]]; then
+        rm -f "$_CLEAN_DIR/review-diff.patch" "$_CLEAN_DIR/changed-files.txt" "$_CLEAN_DIR/changed-lines.txt"
+    fi
+}
+trap _on_exit EXIT
 
 _die() {
     echo "review-diff: $*" >&2
     exit 1
+}
+
+# _trusted_dir <dir>: true when <dir> exists, is a directory, is not a symlink and this user owns it.
+_trusted_dir() {
+    [[ -d "$1" && ! -L "$1" && -O "$1" ]]
 }
 
 # _session_dir <dir>: create <dir> 0700 if absent; die if it is a symlink or not owned by this user. Only the leaf is
@@ -42,12 +92,153 @@ _session_dir() {
     [[ -O "$dir" ]] || _die "refusing temp dir owned by another user: $dir"
 }
 
-cmd_emit() {
+# _tmp <name> <var>: set <var> to a fresh temporary file in the output dir, removed on exit unless renamed into place
+# first. It sets a variable rather than printing, so the cleanup list grows in this shell and not in a subshell.
+_tmp() {
+    local f
+    f=$(mktemp "$_CLEAN_DIR/.$1.XXXXXX") || _die "cannot create a temporary file in $_CLEAN_DIR"
+    _TMP_FILES+=("$f")
+    printf -v "$2" '%s' "$f"
+}
+
+# The walk and the serialiser; see the header comment. Reads the path list named by -v files= and the patch named
+# as its argument; writes the block to stdout. Kept to POSIX awk (BWK, mawk and gawk all run it).
+# shellcheck disable=SC2016  # an awk program: its $0 and the like are awk's, not the shell's
+_WALK='
+function fail(code, msg) {
+    print "review-diff: " msg > "/dev/stderr"
+    failed = code
+    exit code
+}
+function add_tok(kind, num,    key) {
+    if (kind == "n") {
+        key = fi SUBSEP num
+        if (key in seen_near) return
+        seen_near[key] = 1
+    }
+    cnt[fi]++
+    tk[fi, cnt[fi]] = kind
+    tv[fi, cnt[fi]] = num
+}
+function flush_run() {
+    if (pending) add_tok("n", run_anchor)
+    pending = 0
+}
+function end_hunk() {
+    if (in_hunk && pending && seen_new) add_tok("n", new_line - 1)
+    pending = 0
+    in_hunk = 0
+}
+BEGIN {
+    n = 0
+    while ((rc = (getline line < files)) > 0) paths[++n] = line
+    if (rc < 0) fail(2, "cannot read the changed-file list")
+    close(files)
+    fi = 0
+    in_hunk = 0
+}
+/^diff --git / {
+    end_hunk()
+    fi++
+    next
+}
+fi == 0 { next }
+!in_hunk && /^deleted file mode / {
+    deleted[fi] = 1
+    next
+}
+/^@@ / {
+    end_hunk()
+    if ($0 !~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/) fail(2, "malformed hunk header: " $0)
+    c = $0
+    sub(/^@@ -[0-9]+(,[0-9]+)? \+/, "", c)
+    sub(/[^0-9].*$/, "", c)
+    new_line = c + 0
+    anchor = (new_line > 1) ? new_line : 1
+    in_hunk = 1
+    pending = 0
+    seen_new = 0
+    next
+}
+!in_hunk || deleted[fi] { next }
+{
+    ch = substr($0, 1, 1)
+    if (ch == " ") {
+        flush_run()
+        seen_new = 1
+        new_line++
+        anchor = new_line
+    } else if (ch == "+") {
+        flush_run()
+        seen_new = 1
+        add_tok("a", new_line)
+        new_line++
+    } else if (ch == "-") {
+        if (!pending) run_anchor = anchor
+        pending = 1
+    }
+}
+END {
+    if (failed) exit failed
+    end_hunk()
+    if (fi != n) {
+        print "review-diff: the patch has " fi " file header(s) but the changed-file list has " n " path(s)" \
+            > "/dev/stderr"
+        exit 3
+    }
+    print "Changed lines:"
+    for (i = 1; i <= n; i++) {
+        if (deleted[i]) {
+            print paths[i] " (deleted): near 1"
+            continue
+        }
+        if (cnt[i] == 0) {
+            print paths[i] ": (empty — rename only)"
+            continue
+        }
+        out = ""
+        k = 1
+        while (k <= cnt[i]) {
+            if (tk[i, k] == "n") {
+                tok = "near " tv[i, k]
+                k++
+            } else {
+                j = k
+                while (j < cnt[i] && tk[i, j + 1] == "a" && tv[i, j + 1] == tv[i, j] + 1) j++
+                if (j - k >= 2) {
+                    tok = tv[i, k] "-" tv[i, j]
+                    k = j + 1
+                } else {
+                    tok = tv[i, k]
+                    k++
+                }
+            }
+            out = (out == "") ? tok : (out ", " tok)
+        }
+        print paths[i] ": " out
+    }
+    print ""
+}
+'
+
+cmd_prepare() {
     local repo_dir="${1:-}" base="${2:-}" head_sha="${3:-}" empty_tree_mode="${4:-}"
-    local path_scope="${5:-}" out_dir="${6:-}"
+    local path_scope="${5:-}" out_dir="${6:-}" passed_out_dir=false
+
+    if [[ -n "$out_dir" ]]; then
+        passed_out_dir=true
+        out_dir="${out_dir%/}"
+    else
+        out_dir="${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}"
+        out_dir="${out_dir%/}"
+    fi
+    # A directory that already passes the checks can have an earlier run's artifacts removed on any failure below.
+    if _trusted_dir "$out_dir"; then
+        _CLEAN_DIR="$out_dir"
+    fi
 
     [[ -n "$repo_dir" && -n "$base" && -n "$head_sha" && -n "$empty_tree_mode" ]] \
-        || _die "emit requires <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir]"
+        || _die "prepare requires <repoDir> <base> <headSha> <emptyTreeMode> [pathScope] [outDir]"
 
     git -C "$repo_dir" rev-parse --show-toplevel >/dev/null 2>&1 \
         || _die "not a git repo: $repo_dir"
@@ -55,9 +246,8 @@ cmd_emit() {
     [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] \
         || _die "head SHA is not a 40-hex string: $head_sha"
 
-    # $base is either the empty-tree SHA (empty-tree mode) or a branch name /
-    # pinned base SHA. Both are covered by the branch-ref charset; 40-hex is a
-    # subset. Reject anything outside it (defends the git command below).
+    # $base is either the empty-tree SHA (empty-tree mode) or a branch name / pinned base SHA. Both are covered by
+    # the branch-ref charset; 40-hex is a subset. Reject anything outside it (defends the git command below).
     [[ "$base" =~ ^[a-zA-Z0-9/_.\-]+$ ]] \
         || _die "invalid base ref: $base"
 
@@ -66,30 +256,28 @@ cmd_emit() {
         *) _die "emptyTreeMode must be 'true' or 'false', got: $empty_tree_mode" ;;
     esac
 
-    # Path scope validation mirrors the pipeline prose: charset plus an explicit
-    # directory-traversal guard. Passed to `git diff -- <pathspec>` verbatim.
+    # Path scope validation mirrors the pipeline prose: charset plus an explicit directory-traversal guard. Passed to
+    # `git diff -- <pathspec>` verbatim.
+    local scope=()
     if [[ -n "$path_scope" ]]; then
         [[ "$path_scope" =~ ^[a-zA-Z0-9/_.\*\-]+$ ]] \
             || _die "invalid path scope: $path_scope"
         case "$path_scope" in
             *..*) _die "invalid path scope (directory traversal): $path_scope" ;;
         esac
+        scope=(-- "$path_scope")
     fi
 
-    if [[ -n "$out_dir" ]]; then
-        out_dir="${out_dir%/}"
+    if [[ "$passed_out_dir" == true ]]; then
         _session_dir "$out_dir"
     else
-        out_dir="${CLAUDE_TEMP_DIR:-${TMPDIR:-/tmp}}"
-        out_dir="${out_dir%/}"
         mkdir -p "$out_dir" || _die "cannot create output dir: $out_dir"
     fi
+    _CLEAN_DIR="$out_dir"
 
-    # Build the range argument deterministically from the mode. This is the
-    # whole point of the helper: the syntax is chosen here, in code, never by a
-    # model. Two-arg is the ONE legitimate case (empty-tree base has no history
-    # for a merge-base); every real PR uses three-dot so the diff matches what
-    # GitHub computes against the merge base.
+    # Build the range argument deterministically from the mode. This is the whole point of the helper: the syntax is
+    # chosen here, in code, never by a model. Two-arg is the ONE legitimate case (empty-tree base has no history for a
+    # merge-base); every real PR uses three-dot so the diff matches what GitHub computes against the merge base.
     local range
     if [[ "$empty_tree_mode" == "true" ]]; then
         range=("$base" "$head_sha")
@@ -97,30 +285,52 @@ cmd_emit() {
         range=("${base}...${head_sha}")
     fi
 
-    local patch_file="$out_dir/review-diff.patch"
-    local files_file="$out_dir/changed-files.txt"
+    local pins=(
+        --no-color
+        --no-ext-diff
+        --no-textconv
+        --no-relative
+        --src-prefix=a/
+        --dst-prefix=b/
+        -M
+        --unified=3
+        --submodule=short
+    )
 
-    if [[ -n "$path_scope" ]]; then
-        git -C "$repo_dir" diff "${range[@]}" -- "$path_scope" > "$patch_file" \
-            || _die "git diff failed (patch)"
-        git -C "$repo_dir" diff --name-only "${range[@]}" -- "$path_scope" > "$files_file" \
-            || _die "git diff failed (name-only)"
-    else
-        git -C "$repo_dir" diff "${range[@]}" > "$patch_file" \
-            || _die "git diff failed (patch)"
-        git -C "$repo_dir" diff --name-only "${range[@]}" > "$files_file" \
-            || _die "git diff failed (name-only)"
-    fi
+    local patch_tmp files_tmp lines_tmp
+    _tmp review-diff.patch patch_tmp
+    _tmp changed-files.txt files_tmp
+    _tmp changed-lines.txt lines_tmp
 
-    printf '%s\n' "$out_dir"
+    git -c core.quotePath=false -C "$repo_dir" diff "${pins[@]}" "${range[@]}" ${scope[@]+"${scope[@]}"} \
+        > "$patch_tmp" || _die "git diff failed (patch)"
+    git -c core.quotePath=false -C "$repo_dir" diff --name-only "${pins[@]}" "${range[@]}" \
+        ${scope[@]+"${scope[@]}"} > "$files_tmp" || _die "git diff failed (name-only)"
+
+    local quoted
+    quoted=$(grep -m 1 '^"' "$files_tmp" || true)
+    [[ -z "$quoted" ]] || _die "unsupported path (git quotes it): $quoted"
+
+    LC_ALL=C awk -v files="$files_tmp" "$_WALK" "$patch_tmp" > "$lines_tmp" \
+        || _die "could not build the changed-lines block"
+
+    local count
+    count=$(wc -l < "$files_tmp")
+    count=$((count + 0))
+
+    mv -f "$patch_tmp" "$out_dir/review-diff.patch" || _die "cannot write $out_dir/review-diff.patch"
+    mv -f "$files_tmp" "$out_dir/changed-files.txt" || _die "cannot write $out_dir/changed-files.txt"
+    mv -f "$lines_tmp" "$out_dir/changed-lines.txt" || _die "cannot write $out_dir/changed-lines.txt"
+
+    printf 'file_count=%s\n' "$count"
 }
 
 main() {
     local sub="${1:-}"
     shift || true
     case "$sub" in
-        emit) cmd_emit "$@" ;;
-        *) _die "unknown subcommand: ${sub:-<none>} (expected emit)" ;;
+        prepare) cmd_prepare "$@" ;;
+        *) _die "unknown subcommand: ${sub:-<none>} (expected prepare)" ;;
     esac
 }
 

@@ -23,7 +23,7 @@ test_review_diff_creates_missing_temp_dir_0700() {
     read -r work head < <(_pr_repo)
     parent=$(mktemp -d)
     out="$parent/claude-test-session"
-    "$(_pr_cr_dir)/bin/review-diff" emit "$work" main "$head" false "" "$out/" >/dev/null
+    "$(_pr_cr_dir)/bin/review-diff" prepare "$work" main "$head" false "" "$out/" >/dev/null
     mode=$(ls -ld "$out" | cut -c1-10)
     assert_equals "drwx------" "$mode" "review-diff: a missing temp dir is created with mode 0700"
     rm -rf "$work" "$parent"
@@ -36,7 +36,7 @@ test_review_diff_refuses_symlinked_temp_dir() {
     mkdir "$parent/real"
     ln -s "$parent/real" "$parent/link"
     set +e
-    err=$("$(_pr_cr_dir)/bin/review-diff" emit "$work" main "$head" false "" "$parent/link/" 2>&1 >/dev/null)
+    err=$("$(_pr_cr_dir)/bin/review-diff" prepare "$work" main "$head" false "" "$parent/link/" 2>&1 >/dev/null)
     rc=$?
     set -e
     assert_equals "1" "$rc" "review-diff: a symlinked temp dir exits 1"

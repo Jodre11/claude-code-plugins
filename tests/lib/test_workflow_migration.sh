@@ -24,7 +24,7 @@ const run = (agent, args) => {
     return fn(agent, parallel, pipeline, phase, log, args, workflow);
 };
 const baseArgs = {
-    agentPrompt: "x", flags: {}, reviewMode: "pr", base: "main", headSha: "a".repeat(40),
+    agentPrompt: "x", reviewMode: "pr", base: "main", headSha: "a".repeat(40),
     emptyTreeMode: false, pathScope: "", tempDir: "/tmp/x", repoDir: "/tmp/fx-repo",
     changedLinesBlock: "", cliVersion: "x",
     nativeTarget: "/tmp/fx-repo " + "b".repeat(40) + "..." + "a".repeat(40),
@@ -337,7 +337,7 @@ test_review_core_survives_null_agent_results() {
         (async () => {
             for (const mode of ["local", "pr"]) {
                 let b;
-                try { b = await run(agent, { ...baseArgs, reviewMode: mode, flags: { py: true, csharp: true } }); }
+                try { b = await run(agent, { ...baseArgs, reviewMode: mode, changedLinesBlock: "Changed lines:\na.py: 1\nb.cs: 1\n" }); }
                 catch (e) { console.log("THREW(" + mode + "): " + e.message); return; }
                 if (!b || typeof b !== "object") { console.log("NOBUNDLE(" + mode + ")"); return; }
                 if (!("verdict" in b) || !("comments" in b)) { console.log("BADSHAPE(" + mode + ")"); return; }
@@ -356,7 +356,7 @@ test_review_core_survives_null_agent_results() {
 
 # Production bug regression (2026-06-16): the Workflow tool delivers args as a JSON STRING,
 # not an object. The resolvedArgs normaliser must JSON.parse a string arg so the script runs
-# unchanged; destructuring a string would leave flags undefined.
+# unchanged; destructuring a string would leave every arg undefined.
 test_review_core_accepts_string_args() {
     local wf result
     wf="$(_wm_cr_dir)/workflows/review-core.js"
@@ -365,7 +365,7 @@ test_review_core_accepts_string_args() {
         const agent = async (prompt, opts) => { seen.push(opts.label); return opts.label === "native" ? nativeText([]) : null; };
         (async () => {
             let b;
-            try { b = await run(agent, JSON.stringify({ ...baseArgs, reviewMode: "local", flags: { csharp: true } })); }
+            try { b = await run(agent, JSON.stringify({ ...baseArgs, reviewMode: "local", changedLinesBlock: "Changed lines:\nA.cs: 1\n" })); }
             catch (e) { console.log("THREW: " + e.message); return; }
             if (!b || !("verdict" in b) || !("comments" in b)) { console.log("BADSHAPE"); return; }
             if (!seen.includes("jbinspect") || b.native.ran !== true) { console.log("ARGS_LOST: " + seen.join(",")); return; }
@@ -439,7 +439,7 @@ test_housekeeper_findings_bypass_line_guard_and_route_to_table() {
         (async () => {
             let b;
             try {
-                b = await run(agent, { ...baseArgs, flags: { housekeeping: true },
+                b = await run(agent, { ...baseArgs,
                     changedLinesBlock: "Changed lines:\nsrc/a.js: 1-5" });
             } catch (e) { console.log("THREW: " + e.message); return; }
             if (b.verdict !== "APPROVE") { console.log("VERDICT: " + b.verdict); return; }

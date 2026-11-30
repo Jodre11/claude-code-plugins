@@ -117,6 +117,45 @@ const NATIVE_SEVERITIES = new Set(['important', 'nit', 'pre_existing'])
 const NATIVE_KEYS = ['file', 'line', 'summary', 'failure_scenario', 'severity']
 // Findings on one file within this many lines of a neighbour share one comment.
 const CLUSTER_WINDOW = 3
+
+// Analyser detection (detectFlags), by path suffix unless noted.
+const CSHARP_SUFFIXES = ['.cs']
+const JS_SUFFIXES = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.vue', '.svelte']
+const PY_SUFFIXES = ['.py', '.ipynb']
+const IAC_SUFFIXES = [
+    '.tf',
+    '.tfvars',
+    '.tf.json',
+    '.tfplan',
+    '.dockerfile',
+    '.cfn.yaml',
+    '.cfn.yml',
+    '.template.json',
+    '.template.yaml',
+]
+// A YAML or template file under a directory with one of these names is IaC; `mock-data.yaml` alone is not.
+const IAC_DIRS = new Set(['k8s', 'kubernetes', 'helm', 'manifests', 'chart', 'charts'])
+const IAC_DIR_SUFFIXES = ['.yaml', '.yml', '.tpl']
+// The housekeeper engine's scope: copies of its _NPM_SCOPE_SUFFIXES, _NUGET_SCOPE_SUFFIXES, _PYPI_SCOPE_SUFFIXES and
+// _DOCKERFILE_DOC_SUFFIXES, with isDockerfile a copy of its _is_dockerfile. A file outside the engine's scope would
+// dispatch a housekeeper that finds nothing; test_housekeeping_trigger_mirrors_engine_scope keeps the two in step.
+const HK_NPM_SUFFIXES = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte']
+const HK_NUGET_SUFFIXES = [
+    '.cs',
+    '.fs',
+    '.vb',
+    '.razor',
+    '.cshtml',
+    '.csproj',
+    '.fsproj',
+    '.vbproj',
+    '.props',
+    '.targets',
+]
+const HK_PYPI_SUFFIXES = ['.py', '.pyi']
+const HK_DOCKERFILE_DOC_SUFFIXES = ['.md', '.markdown', '.txt', '.rst']
+const HOUSEKEEPING_SUFFIXES = [...HK_NPM_SUFFIXES, ...HK_NUGET_SUFFIXES, ...HK_PYPI_SUFFIXES]
+const HOUSEKEEPING_MANIFESTS = new Set(['package.json', 'packages.lock.json', 'pyproject.toml'])
 const SEVERITIES = ['Critical', 'Important', 'Suggestion']
 const NOT_ALLOW_LISTED = "not blocking (rule not on the tool's Critical allow-list)"
 
@@ -142,11 +181,13 @@ if (resolvedArgs === null || typeof resolvedArgs !== 'object' || typeof resolved
     }
 }
 const {
-    agentPrompt, flags, reviewMode,
+    agentPrompt, reviewMode,
     base, headSha, emptyTreeMode, pathScope, repoDir,
     changedLinesBlock, nativeTarget, cliVersion, forkHead,
 } = resolvedArgs
-const flagsOn = flags && typeof flags === 'object' ? flags : {}
+// The analysers to run follow from the block's paths, deleted and `(empty …)` entries included. An older host's
+// `flags` arg is ignored.
+const flagsOn = detectFlags(blockPaths(changedLinesBlock))
 
 // Per-cog capture accumulator (full_log corpus). Write-only during the run; folded into the
 // bundle by buildLogPayload at the end. Never read by verdict or posting logic. The diff is
@@ -169,7 +210,7 @@ const phaseLog = {
 // ---------------------------------------------------------------------------
 phase('dispatch')
 
-// Conditional static specialists per detection flags (pipeline Step 2.6).
+// Conditional static specialists per detectFlags.
 const CONDITIONAL = [
     ['jbinspect', flagsOn.csharp],
     ['eslint', flagsOn.js],
@@ -326,7 +367,61 @@ function dispatchNative() {
 // Assembly helpers (pure).
 // ---------------------------------------------------------------------------
 
-// Parse the pipeline's `Changed lines:` block (Step 2.5 / $CHANGED_LINES) into a map of
+// Split one line of the `Changed lines:` block into { path, deleted, rest }, or null for the header, a blank line or
+// a line with no path. The tokens after the path never contain a colon, so the line splits at its last colon and a
+// path holding one keeps it. A ` (deleted)` sentinel before the colon is stripped from the path.
+function splitBlockLine(raw) {
+    const line = raw.trim()
+    if (!line || line === 'Changed lines:') return null
+    const colon = line.lastIndexOf(':')
+    if (colon < 0) return null
+    const head = line.slice(0, colon)
+    const deleted = /\(deleted\)\s*$/.test(head)
+    const path = head.replace(/\s*\(deleted\)\s*$/, '').trim()
+    if (!path) return null
+    return { path, deleted, rest: line.slice(colon + 1).trim() }
+}
+
+// Every path the `Changed lines:` block names, deleted and `(empty …)` entries included, in block order.
+function blockPaths(block) {
+    if (!block || typeof block !== 'string') return []
+    return block.split('\n').map(splitBlockLine).filter(Boolean).map(e => e.path)
+}
+
+// isDockerfile — a copy of the housekeeper engine's _is_dockerfile: basename Dockerfile, Dockerfile.<suffix> or
+// *.dockerfile, rejecting a doc suffix (Dockerfile.md is prose, not a build file).
+function isDockerfile(base) {
+    if (HK_DOCKERFILE_DOC_SUFFIXES.some(s => base.endsWith(s))) return false
+    return base === 'Dockerfile' || base.startsWith('Dockerfile.') || base.endsWith('.dockerfile')
+}
+
+// Which conditional static analysers the changed paths call for: { csharp, js, py, iac, housekeeping }.
+function detectFlags(paths) {
+    const flags = { csharp: false, js: false, py: false, iac: false, housekeeping: false }
+    for (const path of paths) {
+        const segments = path.split('/')
+        const base = segments[segments.length - 1]
+        const ends = suffixes => suffixes.some(s => path.endsWith(s))
+        if (ends(CSHARP_SUFFIXES)) flags.csharp = true
+        if (ends(JS_SUFFIXES)) flags.js = true
+        if (ends(PY_SUFFIXES)) flags.py = true
+        if (ends(IAC_SUFFIXES)
+            || base === 'Dockerfile' || base.startsWith('Dockerfile.') || base === 'Containerfile'
+            || (segments.slice(0, -1).some(d => IAC_DIRS.has(d)) && ends(IAC_DIR_SUFFIXES))) {
+            flags.iac = true
+        }
+        if ((path.startsWith('.github/workflows/') && ends(['.yml', '.yaml']))
+            || HOUSEKEEPING_MANIFESTS.has(base)
+            || (base.startsWith('requirements') && base.endsWith('.txt'))
+            || ends(HOUSEKEEPING_SUFFIXES)
+            || isDockerfile(base)) {
+            flags.housekeeping = true
+        }
+    }
+    return flags
+}
+
+// Parse the `Changed lines:` block (written by `review-diff prepare`) into a map of
 // path → Set<int> of new-side line numbers. Grammar, one file per line:
 //   path: 12-14, 17, near 22       → ranges, bare ints, `near N` deletion anchors
 //   path (deleted): near 1          → deletion-only file, no postable lines
@@ -339,18 +434,11 @@ function parseChangedLines(block) {
     const changed = {}
     if (!block || typeof block !== 'string') return changed
     for (const raw of block.split('\n')) {
-        const line = raw.trim()
-        if (!line || line === 'Changed lines:') continue
-        const colon = line.indexOf(':')
-        if (colon < 0) continue
-        // The path may carry a ` (deleted)` sentinel before the colon — strip it; such a
-        // file contributes an empty set, since it has no new-side line to anchor to.
-        const head = line.slice(0, colon)
-        const deleted = /\(deleted\)\s*$/.test(head)
-        const path = head.replace(/\s*\(deleted\)\s*$/, '').trim()
-        if (!path) continue
-        const rest = line.slice(colon + 1).trim()
+        const entry = splitBlockLine(raw)
+        if (!entry) continue
+        const { path, deleted, rest } = entry
         if (!rest || rest.startsWith('(')) continue   // (empty — rename only) etc. → no lines
+        // A deleted file contributes an empty set, since it has no new-side line to anchor to.
         const set = changed[path] ?? (changed[path] = new Set())
         if (deleted) continue
         for (const tokRaw of rest.split(',')) {

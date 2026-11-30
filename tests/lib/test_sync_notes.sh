@@ -104,40 +104,28 @@ test_sync_static_severity_definitions() {
     done
 }
 
-test_dispatcher_includes_new_static_analysis_flags() {
-    local cr
+test_hosts_carry_no_detection_flags() {
+    # review-core.js computes the analyser flags from the changed-lines block (detectFlags), so no host carries a
+    # $..._DETECTED variable or passes a flags arg to the Workflow.
+    local cr file path
     cr=$(_cr_dir)
-    if [[ ! -d "$cr" ]]; then
-        skip "static-analysis dispatcher flags" "code-review-suite plugin not found"
-        return
-    fi
-
-    local file
-    for file in skills/review-gh-pr/SKILL.md commands/pre-review.md; do
-        local path="$cr/$file"
+    for file in includes/review-pipeline.md skills/review-gh-pr/SKILL.md commands/pre-review.md; do
+        path="$cr/$file"
         if [[ ! -f "$path" ]]; then
-            fail "static-analysis dispatcher flags: $file" "file not found"
+            fail "no detection flags: $file" "file not found"
             continue
         fi
-
-        local flag
-        for flag in '$CSHARP_DETECTED' '$JS_DETECTED' '$PY_DETECTED' '$IAC_DETECTED' '$HOUSEKEEPING_DETECTED'; do
-            if grep -qF "$flag" "$path"; then
-                pass "static-analysis dispatcher flags: $file contains $flag"
-            else
-                fail "static-analysis dispatcher flags: $file contains $flag" \
-                    "flag literal not found"
-            fi
-        done
-        # Only the static specialists read detection flags now; the LLM-domain ones retired.
-        for flag in '$UI_DETECTED' '$TESTS_DETECTED' '$PRODUCTION_SOURCE_DETECTED' '$SECURITY_SENSITIVE' \
-            '$SIGNIFICANT_DELETIONS'; do
-            if grep -qF "$flag" "$path"; then
-                fail "static-analysis dispatcher flags: $file omits retired $flag" "retired flag still present"
-            else
-                pass "static-analysis dispatcher flags: $file omits retired $flag"
-            fi
-        done
+        if grep -qE '\$[A-Z_]+_DETECTED|\$SECURITY_SENSITIVE|\$SIGNIFICANT_DELETIONS' "$path"; then
+            fail "no detection flags: $file carries no detection variable" \
+                "$(grep -noE '\$[A-Z_]+_DETECTED|\$SECURITY_SENSITIVE|\$SIGNIFICANT_DELETIONS' "$path" | head -3)"
+        else
+            pass "no detection flags: $file carries no detection variable"
+        fi
+        if grep -qE '^[[:space:]]*flags:' "$path"; then
+            fail "no detection flags: $file passes no flags arg" "a flags: line is still present"
+        else
+            pass "no detection flags: $file passes no flags arg"
+        fi
     done
 }
 
@@ -697,70 +685,69 @@ test_orchestrator_comment_elision_negative_presence() {
 }
 
 test_housekeeping_trigger_mirrors_engine_scope() {
-    # The Step 2.6 "Housekeeping detection" prose names source-file extensions
-    # that MUST mirror the engine's _NUGET_SCOPE_SUFFIXES / _NPM_SCOPE_SUFFIXES
-    # constants. If the trigger names an extension the engine does not scope, the
-    # housekeeper dispatches and finds nothing (dead dispatch). This test pins the
-    # prose list against the engine so the two cannot drift silently — the exact
-    # failure mode the 2026-06-11 source-file-trigger change fixed.
+    # review-core.js decides whether to dispatch the housekeeper (detectFlags), and its housekeeping lists MUST mirror
+    # the engine's scope sets: a trigger the engine does not scope dispatches a housekeeper that finds nothing, and a
+    # scope the trigger misses never runs. Each JS copy is compared, as a set, with its engine constant, and
+    # isDockerfile with the engine's _is_dockerfile on sample paths.
     local cr
     cr=$(_cr_dir)
-    if [[ ! -d "$cr" ]]; then
-        skip "housekeeping trigger mirrors engine scope" "code-review-suite plugin not found"
+    local wf="$cr/workflows/review-core.js" engine="$cr/bin/housekeeper-freshness"
+    if [[ ! -f "$wf" || ! -f "$engine" ]]; then
+        fail "housekeeping trigger mirrors engine scope: inputs present" "missing $wf or $engine"
         return
     fi
 
-    local pipeline engine
-    pipeline="$cr/includes/review-pipeline.md"
-    engine="$cr/bin/housekeeper-freshness"
+    local js py pair js_name py_name
+    js=$(node -e '
+        const src = require("fs").readFileSync(process.argv[1], "utf8")
+            .replace(/^export\s+const\s+meta/m, "const meta");
+        const head = src.slice(0, src.indexOf("\nconst resolvedArgs = "));
+        const lists = new Function(head + "\nreturn { HK_NPM_SUFFIXES, HK_NUGET_SUFFIXES, HK_PYPI_SUFFIXES, " +
+            "HK_DOCKERFILE_DOC_SUFFIXES };")();
+        for (const k of Object.keys(lists)) lists[k] = [...lists[k]].sort();
+        process.stdout.write(JSON.stringify(lists));
+    ' "$wf" 2>&1)
+    py=$(python3 -I -c '
+import ast, json, sys
+names = ("_NPM_SCOPE_SUFFIXES", "_NUGET_SCOPE_SUFFIXES", "_PYPI_SCOPE_SUFFIXES", "_DOCKERFILE_DOC_SUFFIXES")
+out = {}
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and getattr(node.targets[0], "id", "") in names:
+        out[node.targets[0].id] = sorted(ast.literal_eval(node.value))
+print(json.dumps(out))
+' "$engine" 2>&1)
 
-    if [[ ! -f "$pipeline" || ! -f "$engine" ]]; then
-        fail "housekeeping trigger mirrors engine scope: inputs present" \
-            "missing pipeline ($pipeline) or engine ($engine)"
-        return
-    fi
-
-    # Extract the "Housekeeping detection" bullet line from the canonical.
-    local bullet
-    bullet=$(grep -F 'Housekeeping detection:' "$pipeline" | head -1)
-    if [[ -z "$bullet" ]]; then
-        fail "housekeeping trigger mirrors engine scope: bullet found" \
-            "no 'Housekeeping detection:' bullet in review-pipeline.md"
-        return
-    fi
-
-    # Every source-file extension the trigger must name (mirror of the engine
-    # scope sets, source files only — manifest extensions like .csproj are tested
-    # by the existing prose-parity test, not here).
-    local ext missing
-    missing=""
-    for ext in .cs .fs .vb .razor .cshtml .ts .tsx .js .jsx .mjs .cjs .mts .cts .vue .svelte .py .pyi; do
-        # Present in the trigger prose?
-        if ! grep -qF "\`$ext\`" <<<"$bullet"; then
-            missing="$missing prose:$ext"
-            continue
-        fi
-        # Present in an engine scope constant?
-        if ! grep -qF "\"$ext\"" "$engine"; then
-            missing="$missing engine:$ext"
-        fi
+    for pair in HK_NPM_SUFFIXES:_NPM_SCOPE_SUFFIXES HK_NUGET_SUFFIXES:_NUGET_SCOPE_SUFFIXES \
+        HK_PYPI_SUFFIXES:_PYPI_SCOPE_SUFFIXES HK_DOCKERFILE_DOC_SUFFIXES:_DOCKERFILE_DOC_SUFFIXES; do
+        js_name="${pair%%:*}"
+        py_name="${pair#*:}"
+        assert_equals "$(echo "$py" | jq -c --arg k "$py_name" '.[$k] // "missing from the engine"')" \
+            "$(echo "$js" | jq -c --arg k "$js_name" '.[$k] // "missing from review-core.js"')" \
+            "housekeeping trigger mirrors engine scope: $js_name equals the engine's $py_name"
     done
 
-    if [[ -z "$missing" ]]; then
-        pass "housekeeping trigger mirrors engine scope: all source extensions present in prose and engine"
-    else
-        fail "housekeeping trigger mirrors engine scope: all source extensions present in prose and engine" \
-            "extensions missing (prose:X = absent from trigger bullet, engine:X = absent from engine scope constants):$missing"
-    fi
-
-    # Docker is matched by Dockerfile basename, not extension. Assert the
-    # trigger names 'Dockerfile' AND the engine has the _is_dockerfile gate.
-    if grep -qF 'Dockerfile' <<<"$bullet" && grep -qF '_is_dockerfile' "$engine"; then
-        pass "housekeeping trigger mirrors engine scope: Dockerfile detection present in prose and engine"
-    else
-        fail "housekeeping trigger mirrors engine scope: Dockerfile detection present in prose and engine" \
-            "trigger bullet must name 'Dockerfile' and engine must define _is_dockerfile"
-    fi
+    # isDockerfile against the engine's _is_dockerfile, run from the engine's own source.
+    local samples
+    samples=$(jq -cn '["Dockerfile", "svc/Dockerfile", "Dockerfile.prod", "notes/Dockerfile.md", "Dockerfile.markdown",
+        "Dockerfile.txt", "Dockerfile.rst", "build.dockerfile", "Containerfile", "dockerfile", "MyDockerfile"]')
+    local want got
+    want=$(python3 -I -c '
+import ast, json, sys
+tree = ast.parse(open(sys.argv[1]).read())
+keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == "_is_dockerfile")
+        or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "_DOCKERFILE_DOC_SUFFIXES")]
+ns = {}
+exec(compile(ast.Module(body=keep, type_ignores=[]), "engine", "exec"), ns)
+print(json.dumps([ns["_is_dockerfile"](p) for p in json.loads(sys.argv[2])]))
+' "$engine" "$samples" 2>&1)
+    local sample results=()
+    while IFS= read -r sample; do
+        results+=("$(WF="$wf" TC_CALL=isDockerfile TC_INPUT="$(jq -cn --arg p "${sample##*/}" '[$p]')" \
+            node "$REPO_ROOT/tests/lib/_tc_runner.js" 2>&1 | jq -c '.result')")
+    done < <(echo "$samples" | jq -r '.[]')
+    got=$(printf '%s\n' "${results[@]}" | jq -cs .)
+    assert_equals "$(echo "$want" | jq -c .)" "$got" \
+        "housekeeping trigger mirrors engine scope: isDockerfile agrees with the engine's _is_dockerfile"
 }
 
 test_analysis_only_stage5_skips_posting() {

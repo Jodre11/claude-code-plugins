@@ -28,13 +28,14 @@ test_buildlogpayload_emits_meta_and_cogs() {
         "finding record: blocking, verdict_relevant = blocking, failure_scenario kept"
 }
 
-# Runs review-core.js end to end. $1 = flags json, $2 = native findings array json.
+# Runs review-core.js end to end. $1 = lines appended to the changed-lines block (a.py, which dispatches ruff and
+# the housekeeper, is always there), $2 = native findings array json.
 _pe_run_core() {
     local args native
-    args=$(jq -cn --argjson flags "$1" \
-        '{agentPrompt: "x", flags: $flags, reviewMode: "pr", base: "main", headSha: ("a" * 40),
+    args=$(jq -cn --arg extra "$1" \
+        '{agentPrompt: "x", reviewMode: "pr", base: "main", headSha: ("a" * 40),
           emptyTreeMode: false, pathScope: "", tempDir: "/tmp/claude-test/x", repoDir: "/tmp/fx-repo",
-          changedLinesBlock: "Changed lines:\na.py: 1-40\n", cliVersion: "2.1.332",
+          changedLinesBlock: ("Changed lines:\na.py: 1-40\n" + $extra), cliVersion: "2.1.332",
           nativeTarget: ("/tmp/fx-repo " + ("b" * 40) + "..." + ("a" * 40))}')
     native=$(jq -cn --arg a "$2" '"Done.\n\n```json\n" + $a + "\n```"')
     WF="$(_pe_cr_dir)/workflows/review-core.js" TC_ARGS="$args" TC_NATIVE="$native" \
@@ -45,12 +46,12 @@ _PE_NAT='[{"file":"a.py","line":10,"summary":"d","failure_scenario":"f","severit
 
 test_phaselog_captures_round1_native_and_meta() {
     local out
-    out=$(_pe_run_core '{"py":true,"iac":true}' "$_PE_NAT")
+    out=$(_pe_run_core 'main.tf: 1' "$_PE_NAT")
     assert_equals "main" "$(echo "$out" | jq -r '.log.meta.base')" "log.meta.base captured"
     assert_equals "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$(echo "$out" | jq -r '.log.meta.head_sha')" "log.meta.head_sha captured"
     assert_equals "false" "$(echo "$out" | jq -r '.log.meta.empty_tree_mode')" "log.meta.empty_tree_mode captured"
     assert_equals "native 2.1.332" "$(echo "$out" | jq -r '.log.meta | "\(.finder) \(.cli_version)"')" "log.meta finder and cli_version captured"
-    assert_equals "ruff,trivy" "$(echo "$out" | jq -r '[.log.cogs[] | select(.phase=="round1") | .domain] | sort | join(",")')" \
+    assert_equals "housekeeper,ruff,trivy" "$(echo "$out" | jq -r '[.log.cogs[] | select(.phase=="round1") | .domain] | sort | join(",")')" \
         "one round-1 cog per flagged static specialist"
     assert_equals "1" "$(echo "$out" | jq '[.log.cogs[] | select(.phase=="native")] | length')" "one native cog"
     assert_equals "ok 1" "$(echo "$out" | jq -r '.log.cogs[] | select(.phase=="native") | "\(.output.status) \(.output.findings | length)"')" \
@@ -61,7 +62,7 @@ test_phaselog_captures_round1_native_and_meta() {
 test_phaselog_phases_match_schema_enum() {
     local out schema
     schema="$(_pe_cr_dir)/includes/finding-schema.json"
-    out=$(_pe_run_core '{"py":true}' "$_PE_NAT")
+    out=$(_pe_run_core '' "$_PE_NAT")
     assert_equals '["native","round1"]' "$(echo "$out" | jq -c '[.log.cogs[].phase] | unique')" "cogs record only round1 and native phases"
     assert_equals '["native","round1"]' \
         "$(jq -c '.["$defs"].sealedBundle.properties.log.properties.cogs.items.properties.phase.enum | sort' "$schema")" \

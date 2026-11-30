@@ -33,10 +33,11 @@ Defaults chosen where the spec is silent; each is listed in the PR body.
 - **A7. The doctor rule is `Bash(review-post threads *)`.** The guard denies compound commands, so the prefix cannot
   carry a `publish`.
 - **A8. A `fixed` verdict must cite a changed line.** Every unresolved thread is still judged (the user's call), but
-  a thread stays `fixed` only when each seat's `evidence` cites a `path:line` or `path:start-end` touching a line
-  changed since the last review; otherwise it is `unclear` (logged `gated: no-delta-evidence`). The judges read
-  author-written replies, so code bounds what they can clear; a fix in another file still counts, since that file's
-  changed lines are in the delta. Added after a security review of Task 5.
+  a thread stays `fixed` only when each seat's `evidence` cites a `path:line` or `path:start-end` on the thread's own
+  file touching a line changed since the last review; otherwise it is `unclear` (logged `gated: no-delta-evidence`).
+  The judges read author-written replies, so code bounds what they can clear. A fix made only in another file leaves
+  the thread open (the safe side; the user can override at the prompt), which narrows the spec's "a fix made
+  elsewhere is noticed" to fixes on the commented file. Added after two security reviews of Task 5.
 - **A9. Resolved suite threads still guard step 1.** `review-post threads` returns them with `isResolved: true`;
   review-core ignores them except that an outside-delta Important at the spot of an earlier blocking thread, open or
   resolved, keeps blocking (the user's call after the same security review).

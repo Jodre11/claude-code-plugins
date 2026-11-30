@@ -966,3 +966,14 @@ test_thin_core_rereview_resolved_blocker_still_blocks() {
             _tc_judge_count "$out")" \
         "rereview: a resolved thread is neither judged nor counted open, but its re-found problem blocks"
 }
+
+test_thin_core_rereview_evidence_bound_to_thread_file() {
+    local threads judges out
+    threads="[$(_tc_thread T1 101 lib/a.py 2 LINE true)]"
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed:stats.py:17')" "$(_tc_votes 'T1:fixed:stats.py:17')" \
+        "$(_tc_votes 'T1:fixed:xstats.py:17')")
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    assert_equals 'unclear|1' \
+        "$(echo "$out" | jq -r '"\(.bundle.log.rereview.verdicts.T1.status)|\(.bundle.rereview.carriedBlockers)"')" \
+        "rereview: a fixed vote citing a changed line in another file does not clear the thread"
+}

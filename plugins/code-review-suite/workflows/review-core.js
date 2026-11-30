@@ -350,9 +350,9 @@ if (rr) {
     const toJudge = rr.threads.filter(t => !matchedIds.has(t.id))
     const outs = toJudge.length ? await dispatchJudges(toJudge) : []
     // The judges read author-written replies, so code bounds what they can clear: a fixed verdict stands only when
-    // every seat cites a line changed since the last review.
+    // every seat cites a line of the thread's own file changed since the last review.
     const statuses = requireDeltaEvidence(tallyJudges(toJudge.map(t => t.id), outs), outs,
-        deltaChanged ?? changedLines)
+        deltaChanged ?? changedLines, toJudge)
     const carried = carriedBlockers(rr.threads, statuses, matches)
     rereview = {
         lastReviewSha: rr.lastReviewSha,
@@ -627,13 +627,16 @@ function tallyJudges(ids, outs) {
 }
 
 // Step 3's code gate, in place: a fixed thread becomes unclear (`gated: 'no-delta-evidence'`) unless every seat's
-// evidence for it cites a `path:line` or `path:start-end` that touches a line in `delta`. A reply alone cannot fix code,
-// so a verdict that points at no changed line is not trusted, while a fix made in another file still counts.
-function requireDeltaEvidence(statuses, outs, delta) {
-    const cites = text => {
-        for (const m of String(text ?? '').matchAll(/([\w./-]*[\w-]):(\d+)(?:-(\d+))?/g)) {
-            const set = Object.prototype.hasOwnProperty.call(delta, m[1]) ? delta[m[1]] : null
-            if (!set) continue
+// evidence for it cites a `path:line` or `path:start-end` on the thread's own file that touches a line in `delta`. The
+// judges read author-written replies, so a verdict is trusted only when it points at changed code on the commented
+// file; a fix made only in another file stays open for the user to judge.
+function requireDeltaEvidence(statuses, outs, delta, threads) {
+    const pathOf = new Map(threads.map(t => [t.id, t.path]))
+    const cites = (text, path) => {
+        const set = Object.prototype.hasOwnProperty.call(delta, path) ? delta[path] : null
+        if (!set) return false
+        for (const m of String(text ?? '').matchAll(/(?<![\w./-])([\w./-]*[\w-]):(\d+)(?:-(\d+))?(?!\d)/g)) {
+            if (m[1] !== path) continue
             const lo = parseInt(m[2], 10)
             const hi = m[3] ? parseInt(m[3], 10) : lo
             for (let n = lo; n <= Math.min(hi, lo + 1000); n++) if (set.has(n)) return true
@@ -645,7 +648,7 @@ function requireDeltaEvidence(statuses, outs, delta) {
         const ok = JUDGE_SEATS.every((_, i) => {
             const out = outs[i]
             const entry = (out && Array.isArray(out.threads) ? out.threads : []).find(t => t && t.id === id)
-            return entry ? cites(entry.evidence) : false
+            return entry ? cites(entry.evidence, pathOf.get(id)) : false
         })
         if (!ok) statuses[id] = { ...s, status: 'unclear', gated: 'no-delta-evidence' }
     }

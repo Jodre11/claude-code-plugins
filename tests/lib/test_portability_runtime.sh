@@ -106,7 +106,7 @@ test_hosts_set_review_mode() {
     cr=$(_pr_cr_dir)
     assert_matches 'Set `\$REVIEW_MODE = local`' "$(cat "$cr/commands/pre-review.md")" \
         "pre-review sets REVIEW_MODE to local"
-    assert_matches 'set `\$REVIEW_MODE = pr`' "$(cat "$cr/skills/review-gh-pr/SKILL.md")" \
+    assert_matches '[Ss]et `\$REVIEW_MODE = pr`' "$(cat "$cr/skills/review-gh-pr/SKILL.md")" \
         "review-gh-pr sets REVIEW_MODE to pr"
 }
 

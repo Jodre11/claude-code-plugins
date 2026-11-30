@@ -194,12 +194,14 @@ rules+=(
     'Bash(jb inspectcode --stdout --format=Xml --severity=WARNING -- *)'
     'Bash(gh pr view *)'
     'Bash(gh pr checks *)'
+    'Bash(review-post threads *)'
     'Read(//tmp/claude-*/**)'
     'Read(//private/tmp/claude-*/**)'
 )
 # Only the files the suite writes, all JSON or text: a rule that let the model write any file in
 # the temp dir would let it write a JS file and load it with an ESLint flag. No rule allows
-# `review-post publish`: posting is outward-facing, so it asks once per review.
+# `review-post publish`: posting is outward-facing, so it asks once per review. `review-post threads`
+# only reads, and takes no subcommand after its own, so its prefix rule cannot reach `publish`.
 for tmp in //tmp //private/tmp; do
     for name in changed-lines.txt bundle-log.json durable-log-expected.json \
         housekeeper-files.txt housekeeper-lines.txt review-plan.json; do

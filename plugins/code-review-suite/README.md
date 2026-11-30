@@ -75,6 +75,12 @@ into their text.
    suite posts ends with the hidden marker `<!-- code-review-suite -->`, which
    `/address-pr-comments` and self-re-review detection use to tell the suite's posts from the
    user's own.
+6. **Re-review** — when `/review-gh-pr` finds its own earlier review on the PR, it reruns the
+   whole pipeline scoped to the lines changed since then: a finding on code the last review
+   already saw blocks only when Critical or where an earlier blocking comment was, a finding
+   beside one of its open threads becomes a reply (or is absorbed) instead of a new thread,
+   three `thread-judge` agents decide which earlier threads are fixed (unanimity, citing changed
+   lines), and an earlier blocking thread still open keeps the verdict at `REQUEST_CHANGES`.
 
 `orchestration.review_mode`, `orchestration.panel_size`, `review.anthropic_specialist` and
 the `intent.*` keys are retired: the pipeline prints one notice per config file that still
@@ -91,6 +97,7 @@ sets them, then ignores them.
 | `trivy-reviewer` | `trivy config` IaC security analysis (conditional — Terraform / Dockerfile / Kubernetes / Helm / CFN files only) |
 | `housekeeper-reviewer` | Dependency/version freshness + maintenance-health — flags GitHub Actions, workflow runners, npm, NuGet, Docker base images, and PyPI packages behind latest GA or marked deprecated/unlisted/yanked (conditional — workflows + `package.json` + `*.csproj`/`*.props` + `pyproject.toml`/`requirements*.txt` + Dockerfiles; registry-backed deterministic engine) |
 | `comment-editor` | Rewords native's surfaced findings to the comment-voice rules without changing what they say; guarded in code (no tools beyond `Read`; dispatched by `review-core` only) |
+| `thread-judge` | On a re-review, judges whether the head now does what each of the suite's earlier comments asked; three seats, unanimity for fixed (`Read`, `Grep`, `Glob` only; dispatched by `review-core` only) |
 
 ## Skill
 

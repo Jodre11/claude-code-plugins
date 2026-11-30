@@ -358,3 +358,27 @@ test_local_report_groups_colocated_findings() {
     assert_equals "1" "$(echo "$body" | grep -c '^#### ')" "one heading for the co-located pair"
     assert_matches "2 findings at this location" "$body" "local group shows the member count"
 }
+
+# A self-re-review runs the pipeline: the host neither reviews the diff itself nor re-raises the suite's threads.
+test_rereview_host_prose() {
+    local skill pipeline stage2 stage5 flat
+    skill="$(_op_cr_dir)/skills/review-gh-pr/SKILL.md"
+    pipeline="$(_op_cr_dir)/includes/review-pipeline.md"
+    stage2=$(awk '/^## Stage 2:/,/^## Review Pipeline/' "$skill")
+    stage5=$(awk '/^## Stage 5:/,/^## Comment Format Guidelines/' "$skill")
+    flat=$(tr '\n' ' ' < "$pipeline")
+    assert_not_matches '[Rr]eview the diff yourself' "$stage2" \
+        "re-review prose: Stage 2 no longer reviews the diff by hand"
+    assert_matches 'run the review pipeline below, on a first review and a' "$stage2" \
+        "re-review prose: Stage 2 runs the pipeline on a self-re-review"
+    assert_matches 'bundle\.replies' "$stage5" "re-review prose: Stage 5 copies bundle.replies"
+    assert_matches 'bundle\.resolve' "$stage5" "re-review prose: Stage 5 names bundle.resolve"
+    assert_matches 'suite.s own threads are the bundle.s' "$(cat "$skill")" \
+        "re-review prose: Stage 3 leaves the suite's threads alone"
+    assert_matches 'when `\$LAST_REVIEW_SHA` is set.*append it' "$flat" \
+        "re-review prose: Step 2.2 passes the seventh argument only under \$LAST_REVIEW_SHA"
+    assert_matches 'Only when `\$LAST_REVIEW_SHA` is set, first list.*review-post threads.*Without' "$flat" \
+        "re-review prose: Step 3.5 lists the threads only under \$LAST_REVIEW_SHA"
+    assert_matches 'Without `\$LAST_REVIEW_SHA`, run nothing and omit all three' "$flat" \
+        "re-review prose: a first review passes no re-review args"
+}

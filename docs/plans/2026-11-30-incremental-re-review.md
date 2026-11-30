@@ -41,6 +41,9 @@ Defaults chosen where the spec is silent; each is listed in the PR body.
 - **A9. Resolved suite threads still guard step 1.** `review-post threads` returns them with `isResolved: true`;
   review-core ignores them except that an outside-delta Important at the spot of an earlier blocking thread, open or
   resolved, keeps blocking (the user's call after the same security review).
+- **A10. `review-post threads` runs in Step 3.5, not Stage 1.** `$OWNER_REPO` is derived in Phase -1, after Stage 1,
+  so the call sits in the pipeline include under `$LAST_REVIEW_SHA`, beside the args it feeds. `/pre-review` never
+  sets `$LAST_REVIEW_SHA`, so it never runs it.
 
 ## Tasks
 

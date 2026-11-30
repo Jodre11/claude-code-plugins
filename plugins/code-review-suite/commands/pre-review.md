@@ -403,7 +403,15 @@ already on `PATH`):
 review-diff prepare "$REPO_DIR" "$BASE" "$HEAD_SHA" "$EMPTY_TREE_MODE" "$PATH_SCOPE" "$RESOLVED_TEMP_DIR"
 ```
 
-(Pass `$PATH_SCOPE` as an empty string when unset.) On a **non-zero exit**,
+(Pass `$PATH_SCOPE` as an empty string when unset.) **Re-review:** when
+`$LAST_REVIEW_SHA` is set (only `/review-gh-pr`'s Stage 1 sets it), append it
+as a seventh argument, `"$LAST_REVIEW_SHA"`. The helper then prints a second
+line, `delta_count=<n|unavailable>`. Unless it is `unavailable`, Read
+`delta-lines.txt` (in `$RESOLVED_TEMP_DIR`, same format as `changed-lines.txt`:
+the lines changed since the last review) into `$DELTA_LINES_BLOCK` verbatim; when
+it is `unavailable` (the last review's commit is not in the checkout), set
+`$DELTA_LINES_BLOCK` to `null`. Without `$LAST_REVIEW_SHA`, pass six arguments
+and leave `$DELTA_LINES_BLOCK` unset. On a **non-zero exit**,
 hard-halt with the helper's stderr message — never review a diff the helper
 refused to prepare. On success it prints exactly one line, `file_count=<n>`, and
 writes three artifacts into `$RESOLVED_TEMP_DIR`:
@@ -554,8 +562,24 @@ Workflow({ name: "code-review-suite:review-core", args: {
 } })
 ```
 
+**Re-review args.** Only when `$LAST_REVIEW_SHA` is set, first list the suite's earlier
+threads with the read-only helper (from this plugin's `bin/`):
+
+```bash
+review-post threads --repo "$OWNER_REPO" --pr "$ARGUMENTS"
+```
+
+On exit 0, `$PRIOR_THREADS` is its stdout, a JSON array, kept verbatim: never filter, summarise
+or re-judge it. On any other exit, warn `> Could not list earlier review threads; re-reviewing
+without them.` and set `$PRIOR_THREADS` to `[]`; the review still scopes to the delta. Then add
+three keys to the args object: `lastReviewSha: $LAST_REVIEW_SHA`, `deltaLinesBlock:
+$DELTA_LINES_BLOCK` (the text, or JSON `null`) and `priorThreads: $PRIOR_THREADS`. Without
+`$LAST_REVIEW_SHA`, run nothing and omit all three: review-core then runs a first review.
+
 The Workflow returns the sealed bundle
-`{ verdict, bodyText, comments:[{path,line,side,body}], native:{ran,reason}, counts, log }`.
+`{ verdict, bodyText, comments:[{path,line,side,body}], replies:[{inReplyTo,body,fallback?}], resolve:[],
+native:{ran,reason}, counts, rereview?, log }`. `replies` and `resolve` are empty on a first
+review; a re-review adds `rereview: {resolved, open, carriedBlockers}`.
 `verdict` is `APPROVE`, `REQUEST_CHANGES` or `NONE`; `NONE` in PR mode means native did not
 run (`native.reason` says why) and the bundle carries the static-analysis findings only.
 Proceed to Step 4 (PR mode) / report rendering (local mode) using ONLY the bundle. Do

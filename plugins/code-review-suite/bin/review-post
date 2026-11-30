@@ -11,13 +11,25 @@
 # Usage:
 #   review-post publish --repo <owner/name> --pr <n> --commit <40-hex> \
 #       --event APPROVE|REQUEST_CHANGES|COMMENT --plan <path>
+#   review-post threads --repo <owner/name> --pr <n>
+#
+# `threads` is read-only: it prints one JSON array of the suite's own review threads (first comment by the viewer
+# and carrying the review marker), resolved ones included so a re-review can tell an author-resolved blocker from
+# noise, each {id, rootId, isResolved, isOutdated, path, line, subjectType, viewerCanResolve, severity, blocking,
+# unblocked, body, replies, repliesTruncated}. `line` is null for an outdated or file thread; `body` is cut
+# to 2000 characters and each of the first 99 replies to 1000. `blocking` is true when the body carries the blocking
+# marker, or (for a comment posted before that marker existed) when its first line opens with **Critical** or
+# **Important** and has no " — " qualifier. `unblocked` is true when one of the viewer's replies is exactly a
+# re-review's unblock note: one sentence, then the unblocked and review markers and nothing else, so a marker quoted
+# inside other text never counts. A GitHub failure exits 2 with {"error":"github",...}.
 #
 # The plan file:
 #   { "body": "<bundle.bodyText>",
 #     "comments": [ {"path":"...","line":12,"side":"RIGHT","body":"..."},
 #                   {"path":"...","subjectType":"file","body":"..."} ],
-#     "replies":  [ {"inReplyTo":123456789,"body":"..."} ] }
-# `comments` and `replies` may be absent. `inReplyTo` is the databaseId of any comment in the thread replied to.
+#     "replies":  [ {"inReplyTo":123456789,"body":"...","fallback":{<a comment>}} ] }
+# `comments` and `replies` may be absent, as may a reply's `fallback`. `inReplyTo` is the databaseId of any comment in
+# the thread replied to.
 #
 # Steps:
 #   1. Clear the way: the viewer's pending review on the pull request is deleted when its body carries the review
@@ -27,8 +39,9 @@
 #   3. Each line comment as a LINE thread; one GitHub refuses is retried once as a FILE thread on the same path
 #      (`demoted`), and if that is refused too it is `unanchored`.
 #   4. Each file comment as a FILE thread; a refusal is `unanchored`.
-#   5. Each reply into its thread (found by paging every reviewThreads page and every thread's comments); a reply
-#      whose thread is not found, or that GitHub refuses, is `skippedReplies`. A reply never becomes a new thread.
+#   5. Each reply into its thread (found by paging every reviewThreads page and every thread's comments). A reply
+#      whose thread is resolved or not found, or that GitHub refuses, posts its `fallback` down the comment ladder
+#      above and is reported under `replyFallbacks`; without a `fallback` it is `skippedReplies`.
 #   6. Unanchored comments go into a `### Not anchored` section inserted before the body's review marker
 #      (updatePullRequestReview), cut at the last whole entry with `…and N more` if the body would pass
 #      BODY_LIMIT characters. This is the only change ever made to the body. If not even the section's header fits,
@@ -65,6 +78,9 @@
 set -euo pipefail
 
 readonly MARKER='<!-- code-review-suite -->'
+readonly BLOCKING_MARKER='<!-- code-review-suite:blocking -->'
+# On the suite's own reply in such a thread: a re-review found the blocking part fixed.
+readonly UNBLOCKED_MARKER='<!-- code-review-suite:unblocked -->'
 readonly BODY_LIMIT=65536
 readonly RATE_RETRIES=3
 readonly RATE_DEFAULT_WAIT=60
@@ -167,28 +183,29 @@ _validate_plan() {
     jq -e '
         def posint: type == "number" and . == floor and . > 0;
         def text: type == "string" and length > 0;
-        type == "object"
-        and (.body | text)
-        and ((.comments // []) | type == "array" and all(.[];
-            type == "object" and (.path | text) and (.body | text)
+        def comment: type == "object" and (.path | text) and (.body | text)
             and (
                 (has("line") and (.line | posint) and (.side == "LEFT" or .side == "RIGHT")
                     and (has("subjectType") | not))
                 or (.subjectType == "file" and (has("line") | not) and (has("side") | not))
-            )))
+            );
+        type == "object"
+        and (.body | text)
+        and ((.comments // []) | type == "array" and all(.[]; comment))
         and ((.replies // []) | type == "array" and all(.[];
-            type == "object" and (.inReplyTo | posint) and (.body | text)))
+            type == "object" and (.inReplyTo | posint) and (.body | text)
+            and ((has("fallback") | not) or (.fallback | comment))))
     ' "$1" >/dev/null 2>&1
 }
 
-# _thread_map: sets THREAD_MAP to a JSON object mapping each comment databaseId (as a string) to its thread node
-# ID, paging every reviewThreads page and every thread's comments.
+# _thread_map: sets THREAD_MAP to a JSON object mapping each comment databaseId (as a string) to
+# {thread: <thread node ID>, resolved: <bool>}, paging every reviewThreads page and every thread's comments.
 _thread_map() {
-    local map='{}' cursor='null' page more q_threads q_comments tid ccursor
+    local map='{}' cursor='null' page more q_threads q_comments tid resolved ccursor
     q_threads='query($o:String!,$n:String!,$pr:Int!,$after:String){
         repository(owner:$o,name:$n){ pullRequest(number:$pr){
         reviewThreads(first:100, after:$after){ pageInfo{ hasNextPage endCursor }
-          nodes{ id comments(first:100){ pageInfo{ hasNextPage endCursor } nodes{ databaseId } } } } } } }'
+          nodes{ id isResolved comments(first:100){ pageInfo{ hasNextPage endCursor } nodes{ databaseId } } } } } } }'
     q_comments='query($id:ID!,$after:String){ node(id:$id){ ... on PullRequestReviewThread{
         comments(first:100, after:$after){ pageInfo{ hasNextPage endCursor } nodes{ databaseId } } } } }'
     while :; do
@@ -197,22 +214,23 @@ _thread_map() {
         _has_errors && _fail threads
         page=$(printf '%s' "$RESP_BODY" | jq -c '.data.repository.pullRequest.reviewThreads')
         map=$(jq -cn --argjson m "$map" --argjson p "$page" \
-            '$m + ([$p.nodes[] | .id as $t | .comments.nodes[] | {key: (.databaseId | tostring), value: $t}]
-                   | from_entries)')
+            '$m + ([$p.nodes[] | {thread: .id, resolved: (.isResolved == true)} as $t | .comments.nodes[]
+                    | {key: (.databaseId | tostring), value: $t}] | from_entries)')
         # Threads with more than 100 comments: page their comments.
-        while IFS=$'\t' read -r tid ccursor; do
+        while IFS=$'\t' read -r tid resolved ccursor; do
             [[ -n "$tid" ]] || continue
             while [[ -n "$ccursor" ]]; do
                 _gql "$(_request "$q_comments" "$(jq -cn --arg id "$tid" --arg after "$ccursor" \
                     '{id: $id, after: $after}')")" || _fail threads
                 _has_errors && _fail threads
-                map=$(printf '%s' "$RESP_BODY" | jq -c --argjson m "$map" --arg t "$tid" \
-                    '$m + ([.data.node.comments.nodes[] | {key: (.databaseId | tostring), value: $t}] | from_entries)')
+                map=$(printf '%s' "$RESP_BODY" | jq -c --argjson m "$map" --arg t "$tid" --argjson z "$resolved" \
+                    '$m + ([.data.node.comments.nodes[]
+                            | {key: (.databaseId | tostring), value: {thread: $t, resolved: $z}}] | from_entries)')
                 ccursor=$(printf '%s' "$RESP_BODY" | jq -r \
                     '.data.node.comments.pageInfo | if .hasNextPage then .endCursor else "" end')
             done
-        done < <(printf '%s' "$page" | jq -r \
-            '.nodes[] | select(.comments.pageInfo.hasNextPage) | [.id, .comments.pageInfo.endCursor] | @tsv')
+        done < <(printf '%s' "$page" | jq -r '.nodes[] | select(.comments.pageInfo.hasNextPage)
+            | [.id, (.isResolved == true), .comments.pageInfo.endCursor] | @tsv')
         more=$(printf '%s' "$page" | jq -r '.pageInfo.hasNextPage')
         [[ "$more" == "true" ]] || break
         cursor=$(printf '%s' "$page" | jq -c '.pageInfo.endCursor')
@@ -231,6 +249,31 @@ _add_thread() {
     _gql "$(_request "$q" "$vars")" || _fail thread
     _has_errors && _fail thread
     printf '%s' "$RESP_BODY" | jq -e '.data.addPullRequestReviewThread.thread.id' >/dev/null
+}
+
+# _post_comment <comment-json>: posts one plan comment down the ladder LINE thread → FILE thread → unanchored,
+# updating THREADS, DEMOTED and UNANCHORED.
+_post_comment() {
+    local c="$1" path line side body
+    path=$(printf '%s' "$c" | jq -r '.path')
+    body=$(printf '%s' "$c" | jq -r '.body')
+    if printf '%s' "$c" | jq -e 'has("line")' >/dev/null; then
+        line=$(printf '%s' "$c" | jq '.line')
+        side=$(printf '%s' "$c" | jq '.side')
+        if _add_thread "$path" "$line" "$side" LINE "$body"; then
+            THREADS=$((THREADS + 1))
+            return
+        fi
+        if _add_thread "$path" null null FILE "$body"; then
+            THREADS=$((THREADS + 1))
+            DEMOTED=$(jq -cn --argjson d "$DEMOTED" --arg p "$path" --argjson l "$line" '$d + [{path: $p, line: $l}]')
+            return
+        fi
+    elif _add_thread "$path" null null FILE "$body"; then
+        THREADS=$((THREADS + 1))
+        return
+    fi
+    UNANCHORED=$(jq -cn --argjson u "$UNANCHORED" --argjson c "$c" '$u + [{path: $c.path, body: $c.body}]')
 }
 
 # _not_anchored_body <body> <unanchored-json>: prints {body, inBody}: the body with the Not anchored section inserted
@@ -284,8 +327,9 @@ cmd_publish() {
     TMP_DIR=$(mktemp -d)
     trap 'rm -rf "$TMP_DIR"' EXIT
 
-    local q body pr_id pending cleared='null' n i c path line side demoted='[]' unanchored='[]'
-    local threads=0 replies=0 skipped='[]' map reply_id tid new_body state url vars in_body=true submit_answered
+    local q body pr_id pending cleared='null' n i c reason fallbacks='[]'
+    local replies=0 skipped='[]' map reply_id tid new_body state url vars in_body=true submit_answered
+    THREADS=0 DEMOTED='[]' UNANCHORED='[]'
     body=$(jq -r '.body' "$plan")
     # The marker is how a later run recognises a draft this one leaves behind; bundle.bodyText always ends with it.
     [[ "$body" == *"$MARKER"* ]] || body="$body"$'\n\n'"$MARKER"
@@ -328,29 +372,11 @@ cmd_publish() {
     # 3–4. Comments, in plan order.
     n=$(jq '(.comments // []) | length' "$plan")
     for (( i = 0; i < n; i++ )); do
-        c=$(jq -c --argjson i "$i" '.comments[$i]' "$plan")
-        path=$(printf '%s' "$c" | jq -r '.path')
-        if printf '%s' "$c" | jq -e 'has("line")' >/dev/null; then
-            line=$(printf '%s' "$c" | jq '.line')
-            side=$(printf '%s' "$c" | jq '.side')
-            if _add_thread "$path" "$line" "$side" LINE "$(printf '%s' "$c" | jq -r '.body')"; then
-                threads=$((threads + 1))
-                continue
-            fi
-            if _add_thread "$path" null null FILE "$(printf '%s' "$c" | jq -r '.body')"; then
-                threads=$((threads + 1))
-                demoted=$(jq -cn --argjson d "$demoted" --arg p "$path" --argjson l "$line" \
-                    '$d + [{path: $p, line: $l}]')
-                continue
-            fi
-        elif _add_thread "$path" null null FILE "$(printf '%s' "$c" | jq -r '.body')"; then
-            threads=$((threads + 1))
-            continue
-        fi
-        unanchored=$(jq -cn --argjson u "$unanchored" --argjson c "$c" '$u + [{path: $c.path, body: $c.body}]')
+        _post_comment "$(jq -c --argjson i "$i" '.comments[$i]' "$plan")"
     done
 
-    # 5. Replies.
+    # 5. Replies. A reply whose thread is resolved, not found or refused posts its fallback as a new thread when it
+    # has one, so an author resolving a thread mid-run cannot hide a finding; without one it is skipped.
     n=$(jq '(.replies // []) | length' "$plan")
     if (( n > 0 )); then
         _thread_map
@@ -360,29 +386,37 @@ cmd_publish() {
         for (( i = 0; i < n; i++ )); do
             c=$(jq -c --argjson i "$i" '.replies[$i]' "$plan")
             reply_id=$(printf '%s' "$c" | jq -r '.inReplyTo')
-            tid=$(jq -rn --argjson m "$map" --arg k "$reply_id" '$m[$k] // ""')
+            tid=$(jq -rn --argjson m "$map" --arg k "$reply_id" '$m[$k].thread // ""')
             if [[ -z "$tid" ]]; then
-                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" \
-                    '$s + [{inReplyTo: $r, reason: "thread not found"}]')
-                continue
-            fi
-            vars=$(printf '%s' "$c" | jq -c --arg r "$REVIEW_ID" --arg t "$tid" '{r: $r, t: $t, b: .body}')
-            _gql "$(_request "$q" "$vars")" || _fail reply
-            if _has_errors; then
+                reason='thread not found'
+            elif jq -en --argjson m "$map" --arg k "$reply_id" '$m[$k].resolved' >/dev/null; then
+                reason='thread resolved'
+            else
+                vars=$(printf '%s' "$c" | jq -c --arg r "$REVIEW_ID" --arg t "$tid" '{r: $r, t: $t, b: .body}')
+                _gql "$(_request "$q" "$vars")" || _fail reply
+                if ! _has_errors; then
+                    replies=$((replies + 1))
+                    continue
+                fi
                 printf '%s' "$RESP_BODY" | jq -e \
                     '.errors | all(.type == "NOT_FOUND" or .type == "UNPROCESSABLE" or .type == "FORBIDDEN")' \
                     >/dev/null || _fail reply
-                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" --arg m "$(_errmsg)" \
-                    '$s + [{inReplyTo: $r, reason: $m}]')
-                continue
+                reason=$(_errmsg)
             fi
-            replies=$((replies + 1))
+            if printf '%s' "$c" | jq -e 'has("fallback")' >/dev/null; then
+                _post_comment "$(printf '%s' "$c" | jq -c '.fallback')"
+                fallbacks=$(jq -cn --argjson f "$fallbacks" --argjson r "$reply_id" --arg m "$reason" \
+                    '$f + [{inReplyTo: $r, reason: $m}]')
+            else
+                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" --arg m "$reason" \
+                    '$s + [{inReplyTo: $r, reason: $m}]')
+            fi
         done
     fi
 
     # 6. Not anchored.
-    if [[ "$unanchored" != '[]' ]]; then
-        new_body=$(_not_anchored_body "$body" "$unanchored")
+    if [[ "$UNANCHORED" != '[]' ]]; then
+        new_body=$(_not_anchored_body "$body" "$UNANCHORED")
         in_body=$(printf '%s' "$new_body" | jq '.inBody')
         new_body=$(printf '%s' "$new_body" | jq -r '.body')
         if [[ "$in_body" == true ]]; then
@@ -425,11 +459,73 @@ cmd_publish() {
         fi
     fi
 
-    jq -n --arg url "$url" --argjson t "$threads" --argjson r "$replies" --argjson d "$demoted" \
-        --argjson u "$unanchored" --argjson s "$skipped" --argjson c "$cleared" --argjson ib "$in_body" \
+    jq -n --arg url "$url" --argjson t "$THREADS" --argjson r "$replies" --argjson d "$DEMOTED" \
+        --argjson u "$UNANCHORED" --argjson s "$skipped" --argjson c "$cleared" --argjson ib "$in_body" \
+        --argjson f "$fallbacks" \
         '{url: $url, threads: $t, replies: $r, demoted: $d,
           unanchored: (if $ib then [$u[] | {path}] else $u end), unanchoredInBody: $ib, skippedReplies: $s,
-          cleared: $c}'
+          replyFallbacks: $f, cleared: $c}'
+}
+
+# _threads_entry: jq filter turning one reviewThreads node (comments page included) into a `threads` entry, or
+# nothing when the thread is not the suite's own.
+readonly _THREADS_ENTRY='
+    def cut($n): if length > $n then .[0:$n] else . end;
+    (.comments.nodes[0] // null) as $root
+    | select($root != null and $root.viewerDidAuthor == true and ($root.body | contains($marker)))
+    | ($root.body | split("\n")[0]) as $first
+    | ([$first | capture("^\\*\\*(?<s>Critical|Important|Suggestion)\\*\\*") | .s] | .[0]) as $sev
+    | {id, rootId: $root.databaseId, isResolved: (.isResolved == true), isOutdated, path,
+       line: (if .isOutdated or .subjectType == "FILE" then null else .line end),
+       subjectType, viewerCanResolve,
+       severity: $sev,
+       blocking: (($root.body | contains($blocking))
+           or (($first | test("^\\*\\*(Critical|Important)\\*\\*")) and ($first | contains(" — ") | not))),
+       unblocked: (("\n\n" + $unblocked + "\n\n" + $marker) as $tail
+           | any(.comments.nodes[1:][]; .viewerDidAuthor == true and (.body | endswith($tail)
+               and (.[0:(length - ($tail | length))]
+                   | test("^(Fixed at|The blocking part of this comment is fixed at) `[0-9a-f]{7}`; [^\n<]*$"))))),
+       body: ($root.body | cut(2000)),
+       replies: [.comments.nodes[1:][] | {author: (.author.login // null), body: (.body | cut(1000))}],
+       repliesTruncated: (.comments.pageInfo.hasNextPage == true)}'
+
+# cmd_threads: prints the suite's own review threads on the pull request as one JSON array.
+cmd_threads() {
+    local repo='' cursor='null' page more q out='[]'
+    PR=''
+    while (( $# )); do
+        case "$1" in
+            --repo) repo="${2-}"; shift 2 || _usage "--repo needs a value" ;;
+            --pr) PR="${2-}"; shift 2 || _usage "--pr needs a value" ;;
+            *) _usage "unknown argument: $1" ;;
+        esac
+    done
+    [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || _usage "--repo must be owner/name"
+    [[ "$PR" =~ ^[1-9][0-9]*$ ]] || _usage "--pr must be a pull request number"
+    OWNER="${repo%%/*}"
+    NAME="${repo#*/}"
+
+    TMP_DIR=$(mktemp -d)
+    trap 'rm -rf "$TMP_DIR"' EXIT
+
+    q='query($o:String!,$n:String!,$pr:Int!,$after:String){
+        repository(owner:$o,name:$n){ pullRequest(number:$pr){
+        reviewThreads(first:100, after:$after){ pageInfo{ hasNextPage endCursor }
+          nodes{ id isResolved isOutdated path line subjectType viewerCanResolve
+            comments(first:100){ pageInfo{ hasNextPage } nodes{ databaseId viewerDidAuthor body author{ login } } } } }
+        } } }'
+    while :; do
+        _gql "$(_request "$q" "$(jq -cn --arg o "$OWNER" --arg n "$NAME" --argjson pr "$PR" \
+            --argjson after "$cursor" '{o: $o, n: $n, pr: $pr, after: $after}')")" || _fail threads
+        _has_errors && _fail threads
+        page=$(printf '%s' "$RESP_BODY" | jq -c '.data.repository.pullRequest.reviewThreads')
+        out=$(jq -cn --argjson o "$out" --argjson p "$page" --arg marker "$MARKER" --arg blocking "$BLOCKING_MARKER" \
+            --arg unblocked "$UNBLOCKED_MARKER" "\$o + [\$p.nodes[] | $_THREADS_ENTRY]")
+        more=$(printf '%s' "$page" | jq -r '.pageInfo.hasNextPage')
+        [[ "$more" == "true" ]] || break
+        cursor=$(printf '%s' "$page" | jq -c '.pageInfo.endCursor')
+    done
+    printf '%s\n' "$out"
 }
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -440,5 +536,7 @@ fi
 
 case "${1-}" in
     publish) shift; cmd_publish "$@" ;;
-    *) _usage "usage: review-post publish --repo <owner/name> --pr <n> --commit <sha> --event <event> --plan <path>" ;;
+    threads) shift; cmd_threads "$@" ;;
+    *) _usage "usage: review-post publish --repo <owner/name> --pr <n> --commit <sha> --event <event> --plan <path>
+       review-post threads --repo <owner/name> --pr <n>" ;;
 esac

@@ -106,38 +106,32 @@ Determine the current GitHub user, then check for prior reviews. Run these two c
 
 If no matching reviews are found, `$LAST_REVIEW_SHA` is unset — this is not a self-re-review; proceed with standard full review.
 
-If a prior suite review by the current user remains, this is a **self-re-review**. Switch to re-review mode (see below). Otherwise, proceed with standard full review.
+If a prior suite review by the current user remains, this is a **self-re-review**: keep `$LAST_REVIEW_SHA` set. Otherwise leave it unset and proceed with a standard full review.
 
 ### Self-re-review mode
 
-Resolve `$BASE` from the `baseRefName` field of the Stage 1 PR data. Validate that `$BASE` matches `^[a-zA-Z0-9/_.\-]+$` — if it does not, report "Invalid base branch ref: $BASE" and stop.
+A self-re-review runs the same review pipeline as a first review. The only difference is that
+`$LAST_REVIEW_SHA` is set, so Step 2.2 also writes the lines changed since the last review, and
+Step 3.5 lists the suite's earlier threads and passes both to review-core. review-core applies
+the re-review rules in code:
 
-Resolve `$HEAD_SHA` from the `headRefOid` field of the Stage 1 PR data (available via `gh pr view "$ARGUMENTS" --json headRefOid -q .headRefOid`). If `headRefOid` is unavailable, fall back to `git rev-parse HEAD` and log a warning: "headRefOid not available — using local HEAD; results may differ from remote." Validate that `$HEAD_SHA` matches `^[0-9a-f]{40}$` — if it does not, report "Invalid HEAD SHA: $HEAD_SHA" and stop. Use `$BASE` and `$HEAD_SHA` in all subsequent diff and log commands.
+- a finding on a line the last review already saw does not block unless it is Critical or sits
+  where an earlier blocking comment was; a non-blocking one there is dropped;
+- a finding beside one of the suite's open threads is not posted again: it becomes a reply on
+  that thread when its code changed, and is absorbed when it did not;
+- three judges decide whether each other open thread is now fixed; an earlier blocking thread
+  that is not fixed keeps the verdict at `REQUEST_CHANGES`;
+- the body gains a `Since the last review` section.
 
-When re-reviewing a PR you have previously reviewed, the scope is deliberately narrow:
-
-1. **Verify fixes**: Check that issues raised in your prior review have been addressed. Confirm resolved threads are genuinely fixed. If something was not addressed, re-raise it.
-2. **Blockers only on new/existing code**: If you notice a genuine blocker in the full diff that you missed on your first pass, raise it. But do NOT raise fresh nitpicks, suggestions, or minor issues on code you already saw and chose not to flag. The author acted in good faith on your original feedback — do not start a new cycle of diminishing findings.
-3. **Diff since last review**: Focus attention on commits pushed after your last review (`git log "$LAST_REVIEW_SHA".."$HEAD_SHA"`). Only use the validated value of `$LAST_REVIEW_SHA` here — if validation failed earlier, you are not in self-re-review mode and this step does not apply. These are the changes made in response to your feedback.
-
-The expected outcome is usually short and affirming: previous comments addressed, no new blockers, approved.
-
-**What NOT to do in re-review mode:**
-- Do not re-review the entire diff with fresh eyes looking for new minor issues
-- Do not raise style, naming, or structural suggestions that weren't worth raising first time
-- Do not create an ever-decreasing cycle of feedback rounds — this is demoralising and unproductive
+Do not review the diff yourself, re-raise or reply to the suite's own threads, or soften the
+verdict by hand: the bundle already did all of it.
 
 ## Stage 2: Analyse Changes
 
 ### Choose review approach
 
-**If self-re-review mode:** Do NOT run the review pipeline. Review the diff yourself, focused on:
-- Commits since your last review (verify fixes)
-- Any blocker-severity issues in the full diff that were previously overlooked
-
-Then skip directly to Stage 3.
-
-**Otherwise (standard full review):** set `$REVIEW_MODE = pr`.
+Set `$REVIEW_MODE = pr` and run the review pipeline below, on a first review and a
+self-re-review alike.
 
 <!-- Inlined, not referenced: agents reliably skip a file-path reference, rationalising that
 they "know" what the file contains, and then dispatch only the specialists they deem relevant.
@@ -533,7 +527,15 @@ already on `PATH`):
 review-diff prepare "$REPO_DIR" "$BASE" "$HEAD_SHA" "$EMPTY_TREE_MODE" "$PATH_SCOPE" "$RESOLVED_TEMP_DIR"
 ```
 
-(Pass `$PATH_SCOPE` as an empty string when unset.) On a **non-zero exit**,
+(Pass `$PATH_SCOPE` as an empty string when unset.) **Re-review:** when
+`$LAST_REVIEW_SHA` is set (only `/review-gh-pr`'s Stage 1 sets it), append it
+as a seventh argument, `"$LAST_REVIEW_SHA"`. The helper then prints a second
+line, `delta_count=<n|unavailable>`. Unless it is `unavailable`, Read
+`delta-lines.txt` (in `$RESOLVED_TEMP_DIR`, same format as `changed-lines.txt`:
+the lines changed since the last review) into `$DELTA_LINES_BLOCK` verbatim; when
+it is `unavailable` (the last review's commit is not in the checkout), set
+`$DELTA_LINES_BLOCK` to `null`. Without `$LAST_REVIEW_SHA`, pass six arguments
+and leave `$DELTA_LINES_BLOCK` unset. On a **non-zero exit**,
 hard-halt with the helper's stderr message — never review a diff the helper
 refused to prepare. On success it prints exactly one line, `file_count=<n>`, and
 writes three artifacts into `$RESOLVED_TEMP_DIR`:
@@ -684,8 +686,24 @@ Workflow({ name: "code-review-suite:review-core", args: {
 } })
 ```
 
+**Re-review args.** Only when `$LAST_REVIEW_SHA` is set, first list the suite's earlier
+threads with the read-only helper (from this plugin's `bin/`):
+
+```bash
+review-post threads --repo "$OWNER_REPO" --pr "$ARGUMENTS"
+```
+
+On exit 0, `$PRIOR_THREADS` is its stdout, a JSON array, kept verbatim: never filter, summarise
+or re-judge it. On any other exit, warn `> Could not list earlier review threads; re-reviewing
+without them.` and set `$PRIOR_THREADS` to `[]`; the review still scopes to the delta. Then add
+three keys to the args object: `lastReviewSha: $LAST_REVIEW_SHA`, `deltaLinesBlock:
+$DELTA_LINES_BLOCK` (the text, or JSON `null`) and `priorThreads: $PRIOR_THREADS`. Without
+`$LAST_REVIEW_SHA`, run nothing and omit all three: review-core then runs a first review.
+
 The Workflow returns the sealed bundle
-`{ verdict, bodyText, comments:[{path,line,side,body}], native:{ran,reason}, counts, log }`.
+`{ verdict, bodyText, comments:[{path,line,side,body}], replies:[{inReplyTo,body,fallback?}], resolve:[],
+native:{ran,reason}, counts, rereview?, log }`. `replies` and `resolve` are empty on a first
+review; a re-review adds `rereview: {resolved, open, carriedBlockers}`.
 `verdict` is `APPROVE`, `REQUEST_CHANGES` or `NONE`; `NONE` in PR mode means native did not
 run (`native.reason` says why) and the bundle carries the static-analysis findings only.
 Proceed to Step 4 (PR mode) / report rendering (local mode) using ONLY the bundle. Do
@@ -774,6 +792,12 @@ The Workflow's bundle already filtered and rendered the comment set (`bundle.com
 
 Before adding comments, cross-reference findings against existing comments from other reviewers.
 
+**The suite's own threads are the bundle's.** A thread whose first comment is yours and carries
+the review marker belongs to review-core: never reply to it, re-raise its point, or plan a
+standalone comment for it here, resolved or not. On a re-review the bundle already replied
+where the code moved, absorbed what an untouched thread already says, and counted every
+blocker still open. The rules below are for other reviewers' threads only.
+
 Every reply and standalone comment you write in this stage follows the comment voice rules: read
 `includes/comment-voice.md` before drafting. End a new standalone comment with a blank line and the
 review marker line `<!-- code-review-suite -->`, as the bundle's comments do; replies on other
@@ -853,7 +877,9 @@ This stage writes a local file and makes no GitHub call: nothing is posted until
 {
   "body": "<bundle.bodyText>",
   "comments": [ <every bundle.comments[i], unchanged, in order>, <Stage 3 standalone comments> ],
-  "replies": [ { "inReplyTo": <databaseId of a comment in the open thread>, "body": "<reply>" } ]
+  "replies": [ <every bundle.replies[i], unchanged, in order>,
+               { "inReplyTo": <databaseId of a comment in the open thread>, "body": "<reply>" } ],
+  "resolve": <bundle.resolve>
 }
 ```
 
@@ -863,11 +889,16 @@ This stage writes a local file and makes no GitHub call: nothing is posted until
   The Workflow already line-filtered and rendered every entry; do not re-filter, re-derive or
   re-word them. Append after them any standalone comment Stage 3 decided on (an issue still
   present under a resolved thread), in the same shape, anchored to `$HEAD_SHA`'s lines.
-- `replies` holds each reply Stage 3 decided on: `inReplyTo` is the `databaseId` of any comment
-  in the thread (Stage 1 and Stage 4 return it as `id`), and `review-post` finds the thread
-  itself. Omit the key when there are none.
+- `replies` is `bundle.replies[]` copied as delivered (each `{inReplyTo, body}`, with `fallback`
+  when the bundle gives one; a re-review's replies on the suite's own threads, including the note
+  that an earlier blocking comment no longer blocks, empty on a first review), followed by each
+  reply Stage 3 decided on: `inReplyTo` is the `databaseId` of any comment in the thread (Stage
+  1 and Stage 4 return it as `id`), and `review-post` finds the thread itself. Omit the key
+  when there are none.
+- `resolve` is `bundle.resolve` verbatim. Omit the key when it is empty, which it always is
+  until thread resolution ships.
 
-**IMPORTANT:** Only reply to **open (unresolved)** comment threads. Never reply to resolved threads — replies to resolved threads remain hidden and will be ignored. If a resolved thread contains an issue that is still present in the code, add a new standalone comment instead.
+**IMPORTANT:** Only reply to **open (unresolved)** comment threads. Never reply to resolved threads — replies to resolved threads remain hidden and will be ignored. If a resolved thread contains an issue that is still present in the code, add a new standalone comment instead. The bundle's replies follow the same rule without your help: one whose thread was resolved by posting time goes out as its `fallback` comment instead.
 
 Every comment stays its own thread, so each resolves independently. Do not copy existing code
 into a comment: the line attachment provides the code context.
@@ -917,7 +948,7 @@ the user can override the proposed action; the user's `[c]` keypress under the
 submission.
 
 The `review-core` Workflow (Step 3.5) returned a sealed bundle
-`{ verdict, bodyText, comments, native, counts, log }`. The bundle is the sole input to
+`{ verdict, bodyText, comments, replies, resolve, native, counts, rereview?, log }`. The bundle is the sole input to
 this step — there is no report markdown to parse. The bundle drives the rest of Stage 6:
 
 - `$BUNDLE_VERDICT = bundle.verdict` — read the verdict directly from the bundle.
@@ -941,7 +972,7 @@ this step — there is no report markdown to parse. The bundle drives the rest o
 - The bundle's `comments[]` is already the filtered, rendered post-set, and
   `bundle.bodyText` is already the constructed GitHub body. Do NOT re-filter or
   re-render either.
-- Class C publishes the Stage 5 plan (the bundle's comments and body, plus Stage 3's replies)
+- Class C publishes the Stage 5 plan (the bundle's comments, replies and body, plus Stage 3's replies)
   in one `review-post publish` call with the event chosen from `$FINAL_VERDICT`. A cancel at
   any prompt writes nothing to GitHub.
 
@@ -956,6 +987,7 @@ entirety. Do NOT call `review-post`, or present any confirmation prompt. Instead
 - Print each `bundle.comments[i]` as a plain block — a `path:line (side)` header (or
   `path (file)` for a file-level entry) followed by the comment body — so the full comment
   set is visible without being posted.
+- Print each `bundle.replies[i]` the same way, under a `reply to <inReplyTo>` header.
 
 Then stop cleanly. The Class B `CLOSED`/`MERGED` refusal is moot here — analysis-only never
 posts regardless of PR state.
@@ -978,6 +1010,12 @@ Fill the counts from `bundle.counts`: `<severity counts>` lists each non-zero en
 `bundle.counts.source` (e.g. `native 4, ruff 3`), `<B>` is `bundle.counts.blocking` and
 `<N>` is `bundle.counts.files`. With no findings, print `no findings` in place of the
 count line.
+
+On a re-review (`bundle.rereview` present), add one line under the count line in either
+prompt: `>   Earlier comments: <R> found fixed; <O> still open (<C> blocking)`, where `<R>`,
+`<O>` and `<C>` are `bundle.rereview.resolved`, `.open` and `.carriedBlockers`. A carried
+blocker is why a re-review can propose `REQUEST_CHANGES` with no new blocking finding; when the
+author's reply settled it, the user overrides here.
 
 **Prompt template (proposed APPROVE):**
 
@@ -1014,7 +1052,8 @@ count line.
 `<pr-review-url>` is `review-post`'s `url`. When its `demoted` or `unanchored` list is
 non-empty, end the line with ` | <D> moved to file level, <U> not anchored`; when
 `skippedReplies` is non-empty, add ` | <S> replies skipped` and list each skipped reply's
-`inReplyTo` and `reason` beneath it.
+`inReplyTo` and `reason` beneath it; when `replyFallbacks` is non-empty, add
+` | <F> replies posted as new comments` (their threads were resolved or gone by then).
 
 Where `<provenance>` is one of:
 - `as proposed` — submitted exactly as proposed

@@ -139,7 +139,9 @@ test_review_doctor_posting_keeps_its_prompt() {
     _rd_env "$dir" "2.1.400"
     out=$(_rd_run "$dir")
     assert_matches '"Edit\(//tmp/claude-\*/review-plan\.json\)"' "$out" "review-doctor: allows writing the posting plan"
-    assert_not_matches 'review-post' "$out" "review-doctor: prints no rule for review-post"
+    assert_not_matches 'review-post publish' "$out" "review-doctor: prints no rule for review-post publish"
+    assert_matches '"Bash\(review-post threads \*\)"' "$out" "review-doctor: allows the read-only review-post threads"
+    assert_equals '1' "$(grep -c 'review-post' <<<"$out")" "review-doctor: threads is the only review-post rule"
     rm -rf "$dir"
 }
 

@@ -646,6 +646,12 @@ or `intent.trivial_paths.exclude_paths`, print one notice naming every such key 
 `> Retired config keys ignored in <file>: <key>, <key>. Remove them.` Then continue; the
 keys have no effect.
 
+**Arm the durable log.** Resolve `orchestration.full_log` as Step 3.6 describes. When it is
+`true`, do Step 3.6's steps 1 and 3 now, before the Workflow call: resolve the identity and
+`$LOG_TS`, and write the breadcrumb marker. A turn that ends while the Workflow runs then
+still leaves the Stop-hook gate armed, so the missing log is caught. Step 3.6 reuses the same
+identity and `$LOG_TS` and does not rewrite the marker.
+
 ```
 Workflow({ name: "code-review-suite:review-core", args: {
     agentPrompt: $AGENT_PROMPT,

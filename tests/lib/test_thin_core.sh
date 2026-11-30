@@ -965,6 +965,27 @@ test_thin_core_rereview_partly_fixed_unblocks() {
     assert_matches '0 earlier comments found fixed · 1 still open, blocking · 1 still open, not blocking' \
         "$(echo "$out" | jq -r '.bundle.bodyText')" \
         "rereview: the Since section counts a partly-fixed thread as not blocking"
+    assert_equals '1|101|false|["T1"]' \
+        "$(echo "$out" | jq -r '"\(.bundle.replies | length)|\(.bundle.replies[0].inReplyTo)|\(
+            .bundle.replies[0] | has("fallback"))|\(.bundle.log.rereview.unblocked | tojson)"')" \
+        "rereview: only the cleared blocking thread gets an unblock reply, without a fallback"
+    assert_matches '^The blocking part of this comment is fixed at `bbbbbbb`.*'$'\n\n'\
+'<!-- code-review-suite:unblocked -->'$'\n\n''<!-- code-review-suite -->$' \
+        "$(echo "$out" | jq -r '.bundle.replies[0].body')" "rereview: the unblock reply says so and carries the marker"
+}
+
+test_thin_core_rereview_fixed_gets_unblock_reply() {
+    local threads judges out
+    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 stats.py 16 LINE false)]"
+    judges=$(_tc_judges "$(_tc_votes 'T1:fixed:stats.py:17 T2:fixed:stats.py:16')" \
+        "$(_tc_votes 'T1:fixed:stats.py:17 T2:fixed:stats.py:16')" \
+        "$(_tc_votes 'T1:fixed:stats.py:17 T2:fixed:stats.py:16')")
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text '[]')" "$judges")
+    assert_equals '1|101|APPROVE' \
+        "$(echo "$out" | jq -r '.bundle | "\(.replies | length)|\(.replies[0].inReplyTo)|\(.verdict)"')" \
+        "rereview: a fixed blocking thread gets the unblock reply; a fixed non-blocking one does not"
+    assert_matches '^Fixed at `bbbbbbb`; this comment no longer blocks\.' \
+        "$(echo "$out" | jq -r '.bundle.replies[0].body')" "rereview: the fixed reply names the head"
 }
 
 test_thin_core_rereview_fixed_needs_delta_evidence() {

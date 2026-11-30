@@ -27,6 +27,8 @@ export const meta = {
 // same login posted. An HTML comment, so GitHub does not display it.
 const REVIEW_MARKER = '<!-- code-review-suite -->'
 const BLOCKING_MARKER = '<!-- code-review-suite:blocking -->'
+// On the suite's reply to its own blocking thread: a re-review found the blocking part fixed.
+const UNBLOCKED_MARKER = '<!-- code-review-suite:unblocked -->'
 
 // FINDING_SHAPE — the canonical `finding` def, inlined. A file-local const is permitted in the
 // sandbox (only import()/$ref are not); the parity test flattens the canonical
@@ -359,11 +361,15 @@ if (rr) {
     const statuses = requireDeltaEvidence(tallyJudges(toJudge.map(t => t.id), outs), outs,
         deltaChanged ?? changedLines, toJudge)
     const carried = carriedBlockers(rr.threads, statuses, matches)
+    // A blocking thread the judges cleared gets a marked reply, so later re-reviews read it as no longer blocking
+    // even when its fix has left their delta.
+    const unblocked = toJudge.filter(t => t.blocking === true && UNBLOCKED.has(statuses[t.id]?.status))
     rereview = {
         lastReviewSha: rr.lastReviewSha,
         deltaAvailable: rr.delta !== null,
         statuses,
         carried,
+        unblocked,
         counts: {
             resolved: Object.values(statuses).filter(s => s.status === 'fixed').length,
             open: rr.threads.filter(t => statuses[t.id]?.status !== 'fixed').length,
@@ -385,6 +391,7 @@ if (rr) {
         })),
         judges: outs.map((out, i) => ({ seat: JUDGE_SEATS[i], output: out ?? null })),
         verdicts: statuses,
+        unblocked: unblocked.map(t => t.id),
         counts: rereview.counts,
     }
     log(`rereview: ${rr.threads.length} open thread(s), ${matches.length} matched, `
@@ -433,7 +440,10 @@ if (reviewMode === 'local') {
 const since = rereview ? buildSinceSection(rereview) : ''
 const bodyText = buildBody(verdict, verdictReason, surfaced, freshnessSection, native, receipt, replied, since)
 const comments = renderComments(surfaced)
-const replies = renderReplies(matches, headSha)
+const replies = [
+    ...renderReplies(matches, headSha),
+    ...(rereview ? renderUnblockReplies(rereview.unblocked, rereview.statuses, headSha) : []),
+]
 const bundle = { verdict, bodyText, comments, replies, resolve: [], native, counts }
 if (rereview) bundle.rereview = rereview.counts
 bundle.log = buildLogPayload(all, bodyText, phaseLog)
@@ -1051,6 +1061,19 @@ function renderReplies(matchList, head) {
         const sha7 = typeof head === 'string' ? head.slice(0, 7) : '?'
         return { inReplyTo: m.thread.rootId, body: `Still present at \`${sha7}\`.\n\n${fallback.body}`, fallback }
     })
+}
+
+// One reply per earlier blocking thread the judges cleared, carrying UNBLOCKED_MARKER so `review-post threads` reads
+// the thread as no longer blocking. No fallback: a thread that is gone needs no such note.
+function renderUnblockReplies(threads, statuses, head) {
+    const sha7 = typeof head === 'string' ? head.slice(0, 7) : '?'
+    return threads.map(t => ({
+        inReplyTo: t.rootId,
+        body: (statuses[t.id]?.status === 'fixed'
+            ? `Fixed at \`${sha7}\`; this comment no longer blocks.`
+            : `The blocking part of this comment is fixed at \`${sha7}\`; the rest stays open and does not block.`)
+            + `\n\n${UNBLOCKED_MARKER}\n\n${REVIEW_MARKER}`,
+    }))
 }
 
 // The re-review's section: how the earlier comments stand, and each one still open that blocks.

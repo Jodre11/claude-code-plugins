@@ -19,7 +19,8 @@
 # body, replies, repliesTruncated}. `line` is null for an outdated or file thread; `body` is cut
 # to 2000 characters and each of the first 99 replies to 1000. `blocking` is true when the body carries the blocking
 # marker, or (for a comment posted before that marker existed) when its first line opens with **Critical** or
-# **Important** and has no " — " qualifier. A GitHub failure exits 2 with {"error":"github",...}.
+# **Important** and has no " — " qualifier; either way it is false once one of the viewer's replies in the thread
+# carries the unblocked marker. A GitHub failure exits 2 with {"error":"github",...}.
 #
 # The plan file:
 #   { "body": "<bundle.bodyText>",
@@ -77,6 +78,8 @@ set -euo pipefail
 
 readonly MARKER='<!-- code-review-suite -->'
 readonly BLOCKING_MARKER='<!-- code-review-suite:blocking -->'
+# On the suite's own reply in such a thread: a re-review found the blocking part fixed, so it no longer blocks.
+readonly UNBLOCKED_MARKER='<!-- code-review-suite:unblocked -->'
 readonly BODY_LIMIT=65536
 readonly RATE_RETRIES=3
 readonly RATE_DEFAULT_WAIT=60
@@ -475,8 +478,9 @@ readonly _THREADS_ENTRY='
        line: (if .isOutdated or .subjectType == "FILE" then null else .line end),
        subjectType, viewerCanResolve,
        severity: $sev,
-       blocking: (($root.body | contains($blocking))
-           or (($first | test("^\\*\\*(Critical|Important)\\*\\*")) and ($first | contains(" — ") | not))),
+       blocking: ((($root.body | contains($blocking))
+           or (($first | test("^\\*\\*(Critical|Important)\\*\\*")) and ($first | contains(" — ") | not)))
+           and (any(.comments.nodes[1:][]; .viewerDidAuthor == true and (.body | contains($unblocked))) | not)),
        body: ($root.body | cut(2000)),
        replies: [.comments.nodes[1:][] | {author: (.author.login // null), body: (.body | cut(1000))}],
        repliesTruncated: (.comments.pageInfo.hasNextPage == true)}'
@@ -512,7 +516,7 @@ cmd_threads() {
         _has_errors && _fail threads
         page=$(printf '%s' "$RESP_BODY" | jq -c '.data.repository.pullRequest.reviewThreads')
         out=$(jq -cn --argjson o "$out" --argjson p "$page" --arg marker "$MARKER" --arg blocking "$BLOCKING_MARKER" \
-            "\$o + [\$p.nodes[] | $_THREADS_ENTRY]")
+            --arg unblocked "$UNBLOCKED_MARKER" "\$o + [\$p.nodes[] | $_THREADS_ENTRY]")
         more=$(printf '%s' "$page" | jq -r '.pageInfo.hasNextPage')
         [[ "$more" == "true" ]] || break
         cursor=$(printf '%s' "$page" | jq -c '.pageInfo.endCursor')

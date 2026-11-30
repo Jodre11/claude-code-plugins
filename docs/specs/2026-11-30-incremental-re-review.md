@@ -173,9 +173,11 @@ verdict, four steps run in order.
    it. `unclear` behaves as `open` everywhere below; `partly-fixed` is open but does not block.
 
 4. **Carried blockers.** Every unresolved prior thread that is neither `fixed` nor `partly-fixed` and whose `blocking`
-   is true counts as one
-   blocking item. A thread matched in step 2 is counted once: its matched group's blocking members are folded into
-   it rather than counted as separate findings. These are counted, not re-posted; the thread itself is the comment.
+   is true counts as one blocking item. A thread matched in step 2 is counted once: its matched group's blocking
+   members are folded into it rather than counted as separate findings. These are counted, not re-posted; the thread
+   itself is the comment. A blocking thread judged `fixed` or `partly-fixed` gets a reply saying so, ending with
+   `<!-- code-review-suite:unblocked -->`; `threads` reads a thread with such a reply from the viewer as not blocking,
+   so a later re-review whose delta no longer holds the fix does not carry it again.
 
 The verdict becomes: native did not run, `NONE`; any blocking surfaced finding or carried blocker,
 `REQUEST_CHANGES`; otherwise `APPROVE`. The user can still override it at the Class A prompt.

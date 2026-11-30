@@ -515,3 +515,22 @@ test_rp_threads_cuts_bodies_and_fails_on_github_error() {
         "review-post threads: a GitHub error exits 2 with the message"
     rm -rf "$d" "$d2"
 }
+
+test_rp_threads_unblocked_reply_clears_blocking() {
+    local d m b u root mine theirs
+    d=$(_rp_setup)
+    m="$_RP_MARKER"
+    b='<!-- code-review-suite:blocking -->'
+    u='<!-- code-review-suite:unblocked -->'
+    root="**Important**"$'\n\n'"x"$'\n\n'"$b"$'\n\n'"$m"
+    mine=$(jq -cn --arg r "$root" --arg u "Fixed."$'\n\n'"$u"$'\n\n'"$m" \
+        '[{id: 1, mine: true, body: $r, author: "me"}, {id: 2, mine: true, body: $u, author: "me"}]')
+    theirs=$(jq -cn --arg r "$root" --arg u "Fixed."$'\n\n'"$u" \
+        '[{id: 3, mine: true, body: $r, author: "me"}, {id: 4, mine: false, body: $u, author: "dev"}]')
+    _rp_add "$d" "$(_rp_threads_page "[$(_rp_full_thread A false false LINE 1 "$mine"),
+        $(_rp_full_thread B false false LINE 2 "$theirs")]")"
+    _rp_threads_run "$d"
+    assert_equals 'A:false|B:true' "$(jq -r 'map("\(.id):\(.blocking)") | join("|")' <<<"$RP_OUT")" \
+        "review-post threads: the viewer's unblocked reply clears blocking; another author's does not"
+    rm -rf "$d"
+}

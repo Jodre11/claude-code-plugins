@@ -144,15 +144,15 @@
         },
         "replies": {
           "type": "array",
-          "description": "A re-review's replies into earlier threads whose code moved; empty on a first review.",
+          "description": "A re-review's replies into earlier threads: a re-found problem whose code moved, or an unblock note on a blocking thread the judges cleared. Empty on a first review.",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["inReplyTo", "body", "fallback"],
+            "required": ["inReplyTo", "body"],
             "properties": {
               "inReplyTo": { "type": "integer", "minimum": 1, "description": "The thread's first comment databaseId." },
               "body": { "type": "string" },
-              "fallback": { "type": "object", "description": "The comment (same shape as comments[]) posted as a new thread if the thread is resolved or gone." }
+              "fallback": { "type": "object", "description": "The comment (same shape as comments[]) posted as a new thread if the thread is resolved or gone; absent on an unblock note." }
             }
           }
         },

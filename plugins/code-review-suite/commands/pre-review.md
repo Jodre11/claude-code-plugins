@@ -577,7 +577,7 @@ $DELTA_LINES_BLOCK` (the text, or JSON `null`) and `priorThreads: $PRIOR_THREADS
 `$LAST_REVIEW_SHA`, run nothing and omit all three: review-core then runs a first review.
 
 The Workflow returns the sealed bundle
-`{ verdict, bodyText, comments:[{path,line,side,body}], replies:[{inReplyTo,body,fallback}], resolve:[],
+`{ verdict, bodyText, comments:[{path,line,side,body}], replies:[{inReplyTo,body,fallback?}], resolve:[],
 native:{ran,reason}, counts, rereview?, log }`. `replies` and `resolve` are empty on a first
 review; a re-review adds `rereview: {resolved, open, carriedBlockers}`.
 `verdict` is `APPROVE`, `REQUEST_CHANGES` or `NONE`; `NONE` in PR mode means native did not

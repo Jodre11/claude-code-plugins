@@ -50,6 +50,12 @@ Defaults chosen where the spec is silent; each is listed in the PR body.
   thread open but not blocking, under the same delta-evidence gate as `fixed`. PR 2 resolves only `fixed` threads.
 - **A12. The durable log records the re-review.** `durable-log-write` writes the payload's `rereview` object as one
   `type: "rereview"` line after the findings; the live run showed it had been dropped.
+- **A13. A cleared blocker is recorded on its thread.** A8's gate reads only the delta since the last review, so a
+  thread fixed in one round would block again in the next, once its fix had left the delta. When the judges clear a
+  blocking thread (`fixed` or `partly-fixed`, gate passed), the bundle carries a reply on it ending with
+  `<!-- code-review-suite:unblocked -->`, with no fallback; `review-post threads` reads a thread as not blocking once
+  one of the viewer's replies carries that marker. A reply from anyone else does not count. A regression re-found at
+  the thread blocks again through step 2's matching.
 
 ## Tasks
 

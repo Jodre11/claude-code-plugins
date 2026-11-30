@@ -701,7 +701,7 @@ $DELTA_LINES_BLOCK` (the text, or JSON `null`) and `priorThreads: $PRIOR_THREADS
 `$LAST_REVIEW_SHA`, run nothing and omit all three: review-core then runs a first review.
 
 The Workflow returns the sealed bundle
-`{ verdict, bodyText, comments:[{path,line,side,body}], replies:[{inReplyTo,body,fallback}], resolve:[],
+`{ verdict, bodyText, comments:[{path,line,side,body}], replies:[{inReplyTo,body,fallback?}], resolve:[],
 native:{ran,reason}, counts, rereview?, log }`. `replies` and `resolve` are empty on a first
 review; a re-review adds `rereview: {resolved, open, carriedBlockers}`.
 `verdict` is `APPROVE`, `REQUEST_CHANGES` or `NONE`; `NONE` in PR mode means native did not
@@ -889,8 +889,9 @@ This stage writes a local file and makes no GitHub call: nothing is posted until
   The Workflow already line-filtered and rendered every entry; do not re-filter, re-derive or
   re-word them. Append after them any standalone comment Stage 3 decided on (an issue still
   present under a resolved thread), in the same shape, anchored to `$HEAD_SHA`'s lines.
-- `replies` is `bundle.replies[]` copied as delivered (each `{inReplyTo, body, fallback}`; a
-  re-review's replies on the suite's own threads, empty on a first review), followed by each
+- `replies` is `bundle.replies[]` copied as delivered (each `{inReplyTo, body}`, with `fallback`
+  when the bundle gives one; a re-review's replies on the suite's own threads, including the note
+  that an earlier blocking comment no longer blocks, empty on a first review), followed by each
   reply Stage 3 decided on: `inReplyTo` is the `databaseId` of any comment in the thread (Stage
   1 and Stage 4 return it as `id`), and `review-post` finds the thread itself. Omit the key
   when there are none.

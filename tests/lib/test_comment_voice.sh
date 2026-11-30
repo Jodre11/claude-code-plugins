@@ -17,7 +17,7 @@ _cv_cr_dir() {
 _cv_args() {
     local mode="${1:-pr}"
     jq -cn --arg mode "$mode" --arg cl "$(printf '%b' "$_CV_CHANGED")" --arg r "$_CV_REPO" --arg h "$_CV_SHA" \
-        '{agentPrompt: "x", flags: {py: true}, reviewMode: $mode, base: "main", headSha: $h,
+        '{agentPrompt: "x", reviewMode: $mode, base: "main", headSha: $h,
           emptyTreeMode: false, pathScope: "", tempDir: "/tmp/claude-test/x", repoDir: $r,
           changedLinesBlock: $cl, nativeTarget: ($r + " " + ("b" * 40) + "..." + $h), cliVersion: "x"}'
 }

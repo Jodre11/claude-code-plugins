@@ -1447,7 +1447,7 @@ def docker_scope_roots(changed_files, all_dockerfiles, nuget_csprojs, npm_roots)
 
 
 # Source extensions that pull in their nearest-ancestor pyproject.toml (the T1
-# Python solution gate). Mirror in the Step 2.6 trigger prose + sync test.
+# Python solution gate). Mirrored by review-core.js (HK_PYPI_SUFFIXES) and its sync test.
 _PYPI_SCOPE_SUFFIXES = (".py", ".pyi")
 
 

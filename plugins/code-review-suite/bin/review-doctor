@@ -168,7 +168,7 @@ rules=(
     'Bash(git remote get-url origin)'
     'Bash(git symbolic-ref refs/remotes/origin/HEAD)'
     'Bash(git hash-object -t tree /dev/null)'
-    'Bash(review-diff emit *)'
+    'Bash(review-diff prepare *)'
     'Bash(review-worktree *)'
     'Bash(durable-log-write *)'
     'Bash(date -u +%Y-%m-%dT%H:%M:%SZ)'

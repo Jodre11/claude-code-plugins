@@ -17,13 +17,13 @@ _OP_CHANGED_BLOCK='Changed lines:\na.py: 1-60\nb.py: 1-40\n'
 _OP_REPO='/tmp/fx-repo'
 _OP_SHA='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
-# Review args. $1 review mode (pr|local, default pr); $2 flags json (default {"py":true}).
+# Review args. $1 review mode (pr|local, default pr); $2 the changed-lines block (default $_OP_CHANGED_BLOCK, whose
+# .py files dispatch ruff and the housekeeper).
 _op_args() {
-    local mode="${1:-pr}" flags="${2:-}"
-    [ -n "$flags" ] || flags='{"py":true}'
-    jq -cn --arg mode "$mode" --argjson flags "$flags" --arg cl "$(printf '%b' "$_OP_CHANGED_BLOCK")" \
+    local mode="${1:-pr}" block="${2:-$_OP_CHANGED_BLOCK}"
+    jq -cn --arg mode "$mode" --arg cl "$(printf '%b' "$block")" \
         --arg r "$_OP_REPO" --arg h "$_OP_SHA" \
-        '{agentPrompt: "x", flags: $flags, reviewMode: $mode, base: "main", headSha: $h,
+        '{agentPrompt: "x", reviewMode: $mode, base: "main", headSha: $h,
           emptyTreeMode: false, pathScope: "", tempDir: "/tmp/claude-test/x", repoDir: $r,
           changedLinesBlock: $cl, nativeTarget: ($r + " " + ("b" * 40) + "..." + $h), cliVersion: "2.1.332"}'
 }
@@ -90,7 +90,7 @@ test_log_payload_conforms_to_schema() {
     schema="$(_op_cr_dir)/includes/finding-schema.json"
     nat="[$(_op_n a.py 10 important bug),$(_op_n b.py 5 nit 'Breaks ~/.claude/CLAUDE.md: style')]"
     specs='{"housekeeper":[{"file":".github/workflows/ci.yml","line":12,"severity":"Suggestion","description":"actions/checkout is at v3; latest GA is v4.","suggested_fix":"bump"}],"ruff":[{"file":"zz.py","line":3,"rule_id":"F401","severity":"Critical","description":"unused","suggested_fix":"drop"}]}'
-    out=$(_op_run_core "$(_op_args pr '{"py":true,"housekeeping":true}')" "$nat" "$specs")
+    out=$(_op_run_core "$(_op_args pr)" "$nat" "$specs")
     _op_is_bundle "$out" "log schema conformance" || return 0
     extra=$(jq -cn --argjson b "$out" --slurpfile s "$schema" \
         '([$b.log.findings[] | keys[]] | unique) - ($s[0]["$defs"].sealedBundle.properties.log.properties.findings.items.properties | keys)')
@@ -135,7 +135,9 @@ test_anchor_ladder_routes_comments() {
 
 test_body_is_headline_and_index() {
     local out body
-    out=$(_op_run_core "$(_op_args)" "[$(_op_n a.py 42 important 'the defect. Fix: fix it.')]")
+    # A notebook dispatches ruff but not the housekeeper.
+    out=$(_op_run_core "$(_op_args pr 'Changed lines:\na.ipynb: 1-60\n')" \
+        "[$(_op_n a.ipynb 42 important 'the defect. Fix: fix it.')]")
     _op_is_bundle "$out" "body construction" || return 0
     body=$(echo "$out" | jq -r '.bodyText')
     if echo "$body" | head -1 | grep -qF "**REQUEST_CHANGES** — 1 blocking finding(s)"; then
@@ -143,7 +145,7 @@ test_body_is_headline_and_index() {
     else
         fail "body opens with bold verdict headline and reason" "first line: $(echo "$body" | head -1)"
     fi
-    if echo "$body" | grep -qE "the defect.*a\.py:42.*↳ inline"; then
+    if echo "$body" | grep -qE "the defect.*a\.ipynb:42.*↳ inline"; then
         pass "finding index summary line present"
     else
         fail "finding index summary line present" "expected compact index line for finding"
@@ -160,11 +162,12 @@ test_body_is_headline_and_index() {
 test_freshness_absent_when_housekeeper_did_not_run() {
     local out mode
     for mode in pr local; do
-        out=$(_op_run_core "$(_op_args "$mode")" '[]')
+        # A notebook dispatches ruff but not the housekeeper.
+        out=$(_op_run_core "$(_op_args "$mode" 'Changed lines:\na.ipynb: 1-60\n')" '[]')
         _op_is_bundle "$out" "freshness absent ($mode, not dispatched)" || return 0
         assert_not_matches "Dependency Freshness" "$(echo "$out" | jq -r '.bodyText')" \
             "$mode: no freshness section when the housekeeper was not dispatched"
-        out=$(_op_run_core "$(_op_args "$mode" '{"housekeeping":true}')" '[]' \
+        out=$(_op_run_core "$(_op_args "$mode")" '[]' \
             '{"housekeeper":{"status":"skipped","statusReason":"python3 too old","findings":[]}}')
         _op_is_bundle "$out" "freshness absent ($mode, skipped)" || return 0
         assert_not_matches "Dependency Freshness" "$(echo "$out" | jq -r '.bodyText')" \
@@ -175,7 +178,7 @@ test_freshness_absent_when_housekeeper_did_not_run() {
 test_freshness_all_current_when_housekeeper_clean() {
     local out body mode
     for mode in pr local; do
-        out=$(_op_run_core "$(_op_args "$mode" '{"housekeeping":true}')" '[]')
+        out=$(_op_run_core "$(_op_args "$mode")" '[]')
         _op_is_bundle "$out" "freshness all-current ($mode)" || return 0
         body=$(echo "$out" | jq -r '.bodyText')
         assert_matches "### Dependency Freshness" "$body" "$mode: freshness heading present when the housekeeper ran"
@@ -190,7 +193,7 @@ test_freshness_table_rows_parse_description() {
     # off the template keeps its full text in Notes. Manifests are outside the diff on purpose.
     specs='{"housekeeper":[{"file":".github/workflows/ci.yml","line":12,"severity":"Suggestion","description":"actions/checkout is at v3; latest GA is v4.","suggested_fix":"bump"},{"file":"Directory.Packages.props","line":7,"severity":"Suggestion","description":"Foo|Bar is at 1.0.0; latest GA is 2.0.0. Licence changed from MIT to BUSL.","suggested_fix":"bump"},{"file":"Directory.Packages.props","line":9,"severity":"Suggestion","description":"Old.Pkg is deprecated by its publisher.","suggested_fix":"replace"}]}'
     for mode in pr local; do
-        out=$(_op_run_core "$(_op_args "$mode" '{"housekeeping":true}')" '[]' "$specs")
+        out=$(_op_run_core "$(_op_args "$mode")" '[]' "$specs")
         _op_is_bundle "$out" "freshness rows ($mode)" || return 0
         body=$(echo "$out" | jq -r '.bodyText')
         if echo "$body" | grep -qxF '| Package / Action | Current | Latest GA | File | Notes |'; then
@@ -224,7 +227,7 @@ test_freshness_drift_with_keyword_pkg() {
     local specs out body
     # A package whose name contains a column keyword ("Current") must still render a row.
     specs='{"housekeeper":[{"file":"x.csproj","line":4,"severity":"Suggestion","description":"Current.User.Sdk is at 1.0.0; latest GA is 2.0.0.","suggested_fix":"bump"}]}'
-    out=$(_op_run_core "$(_op_args pr '{"housekeeping":true}')" '[]' "$specs")
+    out=$(_op_run_core "$(_op_args pr)" '[]' "$specs")
     _op_is_bundle "$out" "freshness keyword package" || return 0
     body=$(echo "$out" | jq -r '.bodyText')
     if echo "$body" | grep -qF "| Current.User.Sdk | 1.0.0 | 2.0.0 |"; then
@@ -240,7 +243,7 @@ test_freshness_drift_with_keyword_pkg() {
 test_freshness_findings_never_post_or_block() {
     local specs out body
     specs='{"housekeeper":[{"file":"a.py","line":10,"severity":"Important","description":"Risky.Pkg is at 1.0.0; latest GA is 3.0.0.","suggested_fix":"bump"}]}'
-    out=$(_op_run_core "$(_op_args pr '{"housekeeping":true}')" '[]' "$specs")
+    out=$(_op_run_core "$(_op_args pr)" '[]' "$specs")
     _op_is_bundle "$out" "housekeeper informational" || return 0
     body=$(echo "$out" | jq -r '.bodyText')
     assert_equals "APPROVE" "$(echo "$out" | jq -r '.verdict')" "an Important housekeeper finding does not block"

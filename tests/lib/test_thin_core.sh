@@ -351,7 +351,7 @@ _tc_args() {
     local mode="${1:-pr}" target="${2-$_TC_REPO $_TC_BASE...$_TC_HEAD}"
     jq -cn --arg mode "$mode" --arg cl "$(printf '%b' "$_TC_CHANGED")" --arg t "$target" \
         --arg r "$_TC_REPO" --arg h "$_TC_HEAD" \
-        '{agentPrompt: "static prompt", flags: {py: true, housekeeping: true}, reviewMode: $mode,
+        '{agentPrompt: "static prompt", reviewMode: $mode,
           base: "main", headSha: $h, emptyTreeMode: false, pathScope: "", tempDir: "/tmp/claude-test/x",
           repoDir: $r, changedLinesBlock: $cl, nativeTarget: $t, cliVersion: "2.1.332"}'
 }
@@ -448,7 +448,7 @@ test_thin_core_receipt_on_pr_body() {
 # Every static specialist triggered; $1 the forkHead value (JSON), or empty to omit the field.
 _tc_fork_args() {
     local args
-    args=$(_tc_args | jq -c '.flags = {csharp: true, js: true, py: true, iac: true, housekeeping: true}')
+    args=$(_tc_args | jq -c '.changedLinesBlock += "\nsrc/A.cs: 1\nweb/app.ts: 1\ninfra/main.tf: 1\n"')
     if [[ -n "${1-}" ]]; then args=$(echo "$args" | jq -c --argjson f "$1" '.forkHead = $f'); fi
     printf '%s' "$args"
 }
@@ -685,4 +685,80 @@ d.cs (deleted): near 1
 # An empty block parses to {}: the fail-safe that moves every finding to the body.
 test_thin_core_parse_changed_lines_empty_is_failsafe() {
     assert_equals '{}' "$(_tc_changed '')" "changed lines: empty block → {}"
+}
+
+# The tokens never hold a colon, so a block line splits at its last one and a path with a colon keeps it.
+test_thin_core_parse_changed_lines_path_with_colon() {
+    local out
+    out=$(_tc_changed 'Changed lines:
+a:b.py: 3, near 5
+x:1 (deleted): near 1
+')
+    assert_equals '[3,5]' "$(echo "$out" | jq -c '.["a:b.py"]')" "changed lines: a path holding a colon keeps it"
+    assert_equals '[]' "$(echo "$out" | jq -c '.["x:1"] // "absent"')" "changed lines: a deleted path holding a colon"
+}
+
+# --- blockPaths and detectFlags ----------------------------------------------------
+
+test_thin_core_block_paths_lists_every_entry() {
+    local out
+    local block='Changed lines:
+a.cs: 12-14, near 22
+r.txt: (empty — rename only)
+d.py (deleted): near 1
+
+'
+    out=$(_tc_call blockPaths "$(jq -cn --arg b "$block" '[$b]')")
+    assert_equals '["a.cs","r.txt","d.py"]' "$out" "blockPaths: every entry, deleted and (empty …) included, in order"
+    assert_equals '[]' "$(_tc_call blockPaths '[""]')" "blockPaths: an empty block names no path"
+}
+
+# detectFlags on one path. $1 path, $2 flag. Prints true or false.
+_tc_flag() {
+    _tc_call detectFlags "$(jq -cn --arg p "$1" '[[$p]]')" | jq -r --arg f "$2" '.[$f]'
+}
+
+test_thin_core_detect_flags_rules() {
+    local row path flag want
+    # path|flag|expected
+    for row in \
+        'src/A.cs|csharp|true' 'Views/A.cshtml|csharp|false' 'script.csx|csharp|false' \
+        'web/app.tsx|js|true' 'ui/Widget.svelte|js|true' 'lib/m.cjs|js|true' 'styles.css|js|false' \
+        'app.json|js|false' \
+        'a.py|py|true' 'n.ipynb|py|true' 'stubs/a.pyi|py|false' 'a.pyc|py|false' \
+        'infra/main.tf|iac|true' 'prod.tfvars|iac|true' 'x.tf.json|iac|true' 'Dockerfile|iac|true' \
+        'api/Dockerfile.prod|iac|true' 'Containerfile|iac|true' 'x.dockerfile|iac|true' \
+        'infra/k8s/deployment.yaml|iac|true' 'charts/app/templates/svc.tpl|iac|true' 'stack.cfn.yml|iac|true' \
+        'x.template.json|iac|true' 'mock-data.yaml|iac|false' 'docs/k8s.yaml|iac|false' \
+        'Dockerfile.md|iac|true' \
+        '.github/workflows/ci.yml|housekeeping|true' '.github/ci.yml|housekeeping|false' \
+        'web/package.json|housekeeping|true' 'src/App.csproj|housekeeping|true' \
+        'Directory.Build.props|housekeeping|true' 'packages.lock.json|housekeeping|true' \
+        'pyproject.toml|housekeeping|true' 'requirements-dev.txt|housekeeping|true' 'lib/a.pyi|housekeeping|true' \
+        'src/a.ts|housekeeping|true' 'svc/Dockerfile.prod|housekeeping|true' 'x.dockerfile|housekeeping|true' \
+        'Dockerfile.md|housekeeping|false' 'Dockerfile.txt|housekeeping|false' 'Containerfile|housekeeping|false' \
+        'n.ipynb|housekeeping|false' 'README.md|housekeeping|false'; do
+        IFS='|' read -r path flag want <<<"$row"
+        assert_equals "$want" "$(_tc_flag "$path" "$flag")" "detectFlags: $path → $flag $want"
+    done
+}
+
+# A deleted or rename-only entry still names its path, so it still calls for its analyser.
+test_thin_core_detect_flags_deleted_and_renamed_entries() {
+    local out
+    out=$(WF="$(_tc_wf)" TC_ARGS="$(_tc_args | jq -c \
+        '.changedLinesBlock = "Changed lines:\nold.py (deleted): near 1\ninfra/main.tf: (empty — rename only)\n"')" \
+        TC_NATIVE="$(_tc_native_text '[]')" node "$REPO_ROOT/tests/lib/_tc_runner.js" 2>&1 || true)
+    assert_equals '["housekeeper","native","ruff","trivy"]' "$(echo "$out" | jq -c '[.dispatches[].label] | sort')" \
+        "detectFlags: a deleted .py and a renamed .tf still dispatch ruff, the housekeeper and trivy"
+}
+
+# An older host's flags arg no longer selects analysers: only the block's paths do.
+test_thin_core_flags_arg_ignored() {
+    local out
+    out=$(WF="$(_tc_wf)" TC_ARGS="$(_tc_args | jq -c \
+        '.flags = {csharp: true, js: true, iac: true} | .changedLinesBlock = "Changed lines:\nn.ipynb: 1\n"')" \
+        TC_NATIVE="$(_tc_native_text '[]')" node "$REPO_ROOT/tests/lib/_tc_runner.js" 2>&1 || true)
+    assert_equals '["native","ruff"]' "$(echo "$out" | jq -c '[.dispatches[].label] | sort')" \
+        "detectFlags: an old caller's flags arg is ignored"
 }

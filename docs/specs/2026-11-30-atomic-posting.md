@@ -167,8 +167,10 @@ content changes as follows.
 - **The analysis-only guard** in Stage 6 (SKILL.md:997) reads "Do NOT call `review-post`, or present any confirmation
   prompt", since `gh pr review` and `gh api .../comments` no longer appear anywhere in the skill.
 
-`/review-doctor` prints `Bash(review-post publish *)`. The helper's `gh` calls happen inside it, so no `gh api` rule
-is needed.
+`/review-doctor` prints no rule for `review-post`: posting is outward-facing, so it keeps its permission prompt (now
+one per review instead of one per comment), as the README's Troubleshooting section already says of `gh api`. It
+does print an `Edit` rule for the plan file, which is local. (Amended in the implementation PR; the spec first had
+the doctor allow `Bash(review-post publish *)`.)
 
 ### Relation to #94
 
@@ -205,7 +207,7 @@ Prose tests:
 - `test_sync_notes.sh`: the Stage 5 extraction follows the heading rename and still finds the analysis-only guard
   sentence; Stage 6 must not contain `gh pr review` or `pulls/{pr}/comments`; Class B stays inside Stage 6; Stage 1's
   self-re-review rule must discard `PENDING`.
-- `test_review_doctor.sh` expects `Bash(review-post publish *)`.
+- `test_review_doctor.sh` expects the plan file's `Edit` rule and no `review-post` rule.
 - The conventions tests already cover the new file's executable bit and line endings.
 
 ## Validation

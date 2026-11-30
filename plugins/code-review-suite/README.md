@@ -134,7 +134,7 @@ sets them, then ignores them.
   enabled — no `user-invocable-only` override for `code-review` in your settings, or the
   `native-reviewer` agent cannot call it and every review runs on the static analysers alone
 - `reply-fit` plugin (same marketplace) — declared in `plugin.json` `dependencies`, so it installs with the suite. It must be enabled in a settings source the session loads: Claude Code disables the whole suite while `reply-fit` is not enabled, with no error outside the `--debug` log (`dependency-unsatisfied`). A session started with `--setting-sources` that leaves out `user` does not see your user-level `enabledPlugins`; enable it in the project's `.claude/settings.json` instead (`"enabledPlugins": {"reply-fit@jodre11-plugins": true}`)
-- `jq` — required by the plugin's reviewer guard (`hooks/reviewer-guard.sh`); without it the guard cannot tell a reviewer's call from any other and lets every command through, so reviewers lose their read-only check
+- `jq` — required by the plugin's reviewer guard (`hooks/reviewer-guard.sh`); without it the guard cannot tell a reviewer's call from any other and lets every command through, so reviewers lose their read-only check. `/review-gh-pr` also needs it to post: `bin/review-post` builds every GitHub request with it
 - `gh` (GitHub CLI) — required for PR interactions; graceful fallback for base branch if absent
 - `jb` (JetBrains CLI) — optional, only needed for C# InspectCode analysis
 - `eslint` or `biome` — optional, only needed for JS/TS projects. The reviewer prefers project-local binaries (`<project>/node_modules/.bin/`) over global; install via the project's own `npm install` rather than globally.
@@ -168,8 +168,9 @@ analysis_only = false  # true: run /review-gh-pr to the end but print the report
   `claude --debug`, then look in the log it names for `dependency-unsatisfied`: `reply-fit` must be
   enabled in a settings source the session loads (see Prerequisites).
 - **A review stops for approval:** run `/review-doctor` and add the rules it prints. `/review-gh-pr`
-  still asks for its `git -C <worktree>` commands and its `gh api` calls, by design. A rule that
-  matched `git -C *` would match any git command, and posting is outward-facing.
+  still asks for its `git -C <worktree>` commands, its `gh api` calls and its one
+  `review-post publish`, by design. A rule that matched `git -C *` would match any git command,
+  and posting is outward-facing.
 
 ## Installation
 

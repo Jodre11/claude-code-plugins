@@ -102,7 +102,7 @@ where it belongs.
 Determine the current GitHub user, then check for prior reviews. Run these two commands **sequentially** — the second depends on the output of the first:
 
 1. Run `gh api user --jq .login` and capture the output as the current user's login. If this call fails, warn the user that GitHub authentication may be required and stop.
-2. Run `gh pr view "$ARGUMENTS" --json reviews --jq '.reviews[]'` and filter the results to entries where `.author.login` matches the captured login. Extract `{state, submittedAt, commit: .commit.oid, body}` from any matches. **Keep only the suite's own reviews:** an entry whose `body` contains the review marker `<!-- code-review-suite -->` (every review body this suite posts ends with it), or, for reviews posted before the marker existed, whose `body` starts with the suite's verdict headline (matches `^\*\*(APPROVE|REQUEST_CHANGES|COMMENT)\*\*`). Discard every other entry: the same login may have posted it by hand or through another tool (for example a standalone `/code-review --comment` run), and re-reviewing it as this suite's prior pass would "verify fixes" against feedback the suite never wrote. Discard any entries where `.commit` is null or `.commit.oid` is null — these are reviews submitted before any commit existed or on force-pushed branches where the original commit is gone. **Also discard any entry whose `state` is `CHANGES_REQUESTED` and whose `body` begins with the sentence `This PR has no narrative description.`** (the halt review earlier versions of this suite posted when a PR had no description). These are intent-halt placeholders — the substantive review never ran, so the next invocation must be a full review, not a re-review of changes that no prior pass actually evaluated. From the remaining entries, sort by `submittedAt` descending and take the first entry. Store its `commit` value as `$LAST_REVIEW_SHA`. Validate that `$LAST_REVIEW_SHA` matches `^[0-9a-f]{40}$` — if it does not, warn and fall back to full review (do not enter self-re-review mode).
+2. Run `gh pr view "$ARGUMENTS" --json reviews --jq '.reviews[]'` and filter the results to entries where `.author.login` matches the captured login. Extract `{state, submittedAt, commit: .commit.oid, body}` from any matches. **Keep only the suite's own reviews:** an entry whose `body` contains the review marker `<!-- code-review-suite -->` (every review body this suite posts ends with it), or, for reviews posted before the marker existed, whose `body` starts with the suite's verdict headline (matches `^\*\*(APPROVE|REQUEST_CHANGES|COMMENT)\*\*`). Discard every other entry: the same login may have posted it by hand or through another tool (for example a standalone `/code-review --comment` run), and re-reviewing it as this suite's prior pass would "verify fixes" against feedback the suite never wrote. Discard any entry whose `state` is `PENDING`: a pending review is an unsubmitted draft (one an interrupted `review-post publish` left behind carries the marker too), never a prior review. Discard any entries where `.commit` is null or `.commit.oid` is null — these are reviews submitted before any commit existed or on force-pushed branches where the original commit is gone. **Also discard any entry whose `state` is `CHANGES_REQUESTED` and whose `body` begins with the sentence `This PR has no narrative description.`** (the halt review earlier versions of this suite posted when a PR had no description). These are intent-halt placeholders — the substantive review never ran, so the next invocation must be a full review, not a re-review of changes that no prior pass actually evaluated. From the remaining entries, sort by `submittedAt` descending and take the first entry. Store its `commit` value as `$LAST_REVIEW_SHA`. Validate that `$LAST_REVIEW_SHA` matches `^[0-9a-f]{40}$` — if it does not, warn and fall back to full review (do not enter self-re-review mode).
 
 If no matching reviews are found, `$LAST_REVIEW_SHA` is unset — this is not a self-re-review; proceed with standard full review.
 
@@ -833,87 +833,44 @@ gh pr view "$ARGUMENTS" --json headRefOid -q '.headRefOid'
 
 Compare against Stage 1 data:
 - **Threads now resolved that were open before**: Check the author's reply — they may have addressed the concern. Drop any planned replies (per the open-thread-only rule in Stage 5).
-- **New commits pushed**: If `headRefOid` differs from the SHA used during Stage 1, update `{head_sha}` to the new `headRefOid` value for all subsequent comment `commit_id` fields in Stage 5. Re-fetch the diff and re-evaluate findings against the new head.
+- **New commits pushed**: handled by Class B.2 at Stage 6, which warns before the confirmation prompt. The review stays anchored to the analysed `$HEAD_SHA` and is not re-evaluated: the bundle is sealed.
 - **New comments added**: Adjust planned comments to avoid duplicates or stale feedback.
 
 If the plan changes materially, present the updated findings table to the user before proceeding.
 
-## Stage 5: Add Inline Comments
+## Stage 5: Prepare the Posting Plan
 
-**Under `$ANALYSIS_ONLY = true`, skip this stage entirely.** Do not call `gh api
-.../comments`. The inline comments are rendered to stdout at Stage 6 (see "Analysis-only
+**Under `$ANALYSIS_ONLY = true`, skip this stage entirely.** Do not write the plan or call
+`review-post`. The inline comments are rendered to stdout at Stage 6 (see "Analysis-only
 — render, do not post"), not posted here.
 
-**Under `bundle.verdict == 'NONE'`, skip this stage too.** Native did not run, and Stage 6
-asks whether the static-analysis comments post at all.
+This stage writes a local file and makes no GitHub call: nothing is posted until Stage 6's
+`review-post publish`, after the user confirms.
 
-Iterate `bundle.comments[]` — each entry carries `path` plus either `line`/`side`
-(line-level) or `subjectType: "file"` (file-level). The Workflow already line-filtered
-and rendered every entry, so post them as-is; do not re-filter against any changed-line
-set or re-derive bodies.
+`Write` the plan to `$RESOLVED_TEMP_DIR/review-plan.json`:
 
-**IMPORTANT:** Only reply to **open (unresolved)** comment threads. Never reply to resolved threads — replies to resolved threads remain hidden and will be ignored. If a resolved thread contains an issue that is still present in the code, create a new standalone comment instead.
-
-**Comment API conventions:** Use `--input -` with a heredoc for the body to avoid shell quoting issues — comment bodies routinely contain single quotes, backticks, and other shell metacharacters from code snippets. The `--input` flag sends stdin as the `body` field. The heredoc uses a collision-resistant delimiter (`EOF_COMMENT_BODY`) to avoid premature termination if the comment body contains a common word like `BODY` on its own line. Use `-F` (not `-f`) for integer parameters (`line`, `in_reply_to`).
-
-**For new comments**, attach to a specific line to show the code hunk context:
-
-```bash
-gh api repos/{owner}/{repo}/pulls/{pr}/comments \
-  --method POST \
-  -f commit_id='{head_sha}' \
-  -f path='{file_path}' \
-  -F line={line_number} \
-  -f side='{side}' \
-  --input -  <<'EOF_COMMENT_BODY'
-{comment_body}
-EOF_COMMENT_BODY
+```json
+{
+  "body": "<bundle.bodyText>",
+  "comments": [ <every bundle.comments[i], unchanged, in order>, <Stage 3 standalone comments> ],
+  "replies": [ { "inReplyTo": <databaseId of a comment in the open thread>, "body": "<reply>" } ]
+}
 ```
 
-Determine `{side}` from the diff hunk: use `'LEFT'` when the finding targets a deleted line (prefixed with `-` in the diff), `'RIGHT'` for added or unchanged context lines.
+- `body` is `bundle.bodyText` verbatim.
+- `comments` is `bundle.comments[]` copied as delivered: each entry carries `path`, `body`
+  and either `line` + `side` (line-level) or `subjectType: "file"` (file-level), never both.
+  The Workflow already line-filtered and rendered every entry; do not re-filter, re-derive or
+  re-word them. Append after them any standalone comment Stage 3 decided on (an issue still
+  present under a resolved thread), in the same shape, anchored to `$HEAD_SHA`'s lines.
+- `replies` holds each reply Stage 3 decided on: `inReplyTo` is the `databaseId` of any comment
+  in the thread (Stage 1 and Stage 4 return it as `id`), and `review-post` finds the thread
+  itself. Omit the key when there are none.
 
-**For file-level comments** (bundle entries with `subjectType: "file"` — findings that
-name a file but no usable line, per the Anchor Ladder), omit `line` and `side` and pass
-`subject_type=file`:
+**IMPORTANT:** Only reply to **open (unresolved)** comment threads. Never reply to resolved threads — replies to resolved threads remain hidden and will be ignored. If a resolved thread contains an issue that is still present in the code, add a new standalone comment instead.
 
-```bash
-gh api repos/{owner}/{repo}/pulls/{pr}/comments \
-  --method POST \
-  -f commit_id='{head_sha}' \
-  -f path='{file_path}' \
-  -f subject_type='file' \
-  --input -  <<'EOF_COMMENT_BODY'
-{comment_body}
-EOF_COMMENT_BODY
-```
-
-A bundle comment carries EITHER `line` + `side` (line-level) OR `subjectType: "file"`
-(file-level), never both. Dispatch on the presence of `subjectType`.
-
-**For replies to existing comments**, use `in_reply_to` with the original comment's line positioning:
-
-```bash
-gh api repos/{owner}/{repo}/pulls/{pr}/comments \
-  --method POST \
-  -f commit_id='{head_sha}' \
-  -f path='{file_path}' \
-  -F line={line_number} \
-  -f side='{side}' \
-  -F in_reply_to={existing_comment_id} \
-  --input -  <<'EOF_COMMENT_BODY'
-{reply_body}
-EOF_COMMENT_BODY
-```
-
-Use the original comment's `side` field (`'LEFT'` for deleted lines, `'RIGHT'` for added/unchanged lines) — do not hardcode.
-
-**Important:**
-- Each comment must be a separate API call (enables independent resolution)
-- Always attach comments to a specific line number to show the diff hunk context
-- Use `-F` for integer parameters (`line`, `in_reply_to`)
-- Use `in_reply_to` to add to existing threads - do NOT create duplicates
-- Do NOT copy existing code into comments - the line attachment provides the code context
-- Keep comments concise and actionable
+Every comment stays its own thread, so each resolves independently. Do not copy existing code
+into a comment: the line attachment provides the code context.
 
 **Voice:** Comments represent the user publicly. The bundle's comments have already been through
 review-core's wording pass; post them as-is. Anything you write yourself (replies and standalone
@@ -974,7 +931,7 @@ this step — there is no report markdown to parse. The bundle drives the rest o
   > Post the static-analysis findings as a COMMENT review [p], or stop without posting [n]? [p/N]
   ```
 
-  The default (Enter) is `n`: stop cleanly with nothing posted. On `p`, post as Class C
+  The default (Enter) is `n`: stop cleanly with nothing posted. On `p`, publish as Class C
   describes with `$FINAL_VERDICT = COMMENT` and provenance `user chose COMMENT (native did
   not run)`. Never submit `APPROVE` or `REQUEST_CHANGES` for a `NONE` bundle. Skip Class A.
 - For an `APPROVE` / `REQUEST_CHANGES` verdict, the Class A user-confirmation
@@ -984,18 +941,15 @@ this step — there is no report markdown to parse. The bundle drives the rest o
 - The bundle's `comments[]` is already the filtered, rendered post-set, and
   `bundle.bodyText` is already the constructed GitHub body. Do NOT re-filter or
   re-render either.
-- Class C posting consumes the bundle directly: post each `bundle.comments[i]` as an
-  inline comment — a line-level comment when the entry has `line`/`side`, or a
-  **file-level** comment (`subject_type=file`, no line/side) when the entry has
-  `subjectType: "file"`. Then submit `bundle.bodyText` as the `gh pr review --input -`
-  body, using the review flag chosen from `$FINAL_VERDICT`.
+- Class C publishes the Stage 5 plan (the bundle's comments and body, plus Stage 3's replies)
+  in one `review-post publish` call with the event chosen from `$FINAL_VERDICT`. A cancel at
+  any prompt writes nothing to GitHub.
 
 ### Analysis-only — render, do not post
 
 **Under `$ANALYSIS_ONLY = true`, this stage posts nothing to GitHub.** Skip Class A
 (user-confirmation), Class B (PR-thread state), and Class C (submission mechanics) in their
-entirety. Do NOT call `gh pr review`, `gh api .../comments`, or present any confirmation
-prompt. Instead, render the sealed bundle to stdout:
+entirety. Do NOT call `review-post`, or present any confirmation prompt. Instead, render the sealed bundle to stdout:
 
 - Print `bundle.bodyText` (the constructed review body).
 - Print the verdict line: `> Verdict (analysis-only, not submitted): $BUNDLE_VERDICT`.
@@ -1048,14 +1002,19 @@ count line.
 **Behaviour:**
 - Default (Enter, no input): submit-as-proposed.
 - Override actions require explicit keypress.
-- Cancel: halt without submission. The review report has already rendered to
-  stdout, so the user keeps the analysis.
+- Cancel: halt without submission; nothing has been written to GitHub. The review
+  report has already rendered to stdout, so the user keeps the analysis.
 
 **Audit trail (announce-line on submission):**
 
 ```
 > Review submitted: <FINAL_VERDICT> (<provenance>) | URL: <pr-review-url>
 ```
+
+`<pr-review-url>` is `review-post`'s `url`. When its `demoted` or `unanchored` list is
+non-empty, end the line with ` | <D> moved to file level, <U> not anchored`; when
+`skippedReplies` is non-empty, add ` | <S> replies skipped` and list each skipped reply's
+`inReplyTo` and `reason` beneath it.
 
 Where `<provenance>` is one of:
 - `as proposed` — submitted exactly as proposed
@@ -1109,23 +1068,40 @@ On `n`: halt cleanly without submission.
 
 ### Class C — Submission mechanics
 
-- Inline comments are posted before the top-level review verdict.
-- Order: iterate `bundle.comments[]` in the order delivered.
-- Each entry carries its own `side` (`RIGHT` / `LEFT`) and either `line` or `subjectType: "file"` — use them as delivered; do not re-derive.
-- Verdict (`gh pr review`) is submitted only after all inline comments succeed.
-- No artificial cap on inline comment count. Post every entry in `bundle.comments[]`.
-- On any inline-comment posting failure: stop, surface the error and the failed item, ask user retry / skip-this-comment / cancel-the-whole-submission. No silent partial submissions.
-
-The submission API call uses `bundle.bodyText` directly:
+Nothing reaches GitHub until this step, and it reaches GitHub whole or not at all. Run **one**
+command (the deterministic poster; never post comments or the verdict any other way):
 
 ```bash
-gh pr review "$ARGUMENTS" --<approve|request-changes|comment> --input - <<'EOF_REVIEW_BODY'
-<bundle.bodyText>
-EOF_REVIEW_BODY
+review-post publish --repo "$OWNER_REPO" --pr "$ARGUMENTS" --commit "$HEAD_SHA" --event <APPROVE|REQUEST_CHANGES|COMMENT> --plan "$RESOLVED_TEMP_DIR/review-plan.json"
 ```
 
-The flag (`--approve` / `--request-changes` / `--comment`) is selected from
-`$FINAL_VERDICT` after the user's confirmation prompt response in Class A.
+The event is `$FINAL_VERDICT`. `--commit` is the analysed `$HEAD_SHA`, even when Class B.2 found
+newer commits. The helper builds the review as a GitHub pending review that only the user can
+see, adds every comment and reply to it in plan order, and submits it; on any failure it deletes
+the draft. It prints one JSON object:
+
+- **Exit 0:** published. Announce it as Class A describes. A line GitHub refused was moved to
+  file level (`demoted`); a comment GitHub refused at every level is kept in the review body
+  under `Not anchored` (`unanchored`); a reply whose thread was gone is in `skippedReplies`. No
+  finding is dropped.
+- **Exit 2, `"error": "pending_review_exists"`:** the user already has a draft review on this
+  pull request in GitHub, and GitHub allows one. Print
+  `> You have a draft review on PR #N in GitHub. Submit or discard it there, then re-run.`
+  and stop. Nothing was posted.
+- **Exit 2, any other error:** nothing was posted. Show `message` (and, when `draftRemains`
+  is true, that a draft visible only to the user remains and the next run clears it), then ask:
+
+  ```
+  > Posting failed: <message>
+  > Retry [r], submit as COMMENT instead [c], or stop without posting [n]? [r/c/n]
+  ```
+
+  Offer `[c]` only when `$FINAL_VERDICT` is not already `COMMENT`. The default (Enter) is `n`.
+  `r` re-runs the same command (always safe: the helper clears its own leftover); `c` re-runs
+  it with `--event COMMENT` and provenance `user chose COMMENT after GitHub refused
+  <FINAL_VERDICT>`.
+- **Exit 1:** the plan or the arguments are malformed; nothing was posted. Show the message,
+  fix the plan file, and re-run.
 
 ## Stage 7: Summarize
 

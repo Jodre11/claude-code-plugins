@@ -169,7 +169,8 @@ _validate_plan() {
         and ((.comments // []) | type == "array" and all(.[];
             type == "object" and (.path | text) and (.body | text)
             and (
-                (has("line") and (.line | posint) and (.side == "LEFT" or .side == "RIGHT") and (has("subjectType") | not))
+                (has("line") and (.line | posint) and (.side == "LEFT" or .side == "RIGHT")
+                    and (has("subjectType") | not))
                 or (.subjectType == "file" and (has("line") | not) and (has("side") | not))
             )))
         and ((.replies // []) | type == "array" and all(.[];
@@ -177,11 +178,12 @@ _validate_plan() {
     ' "$1" >/dev/null 2>&1
 }
 
-# _thread_map: sets THREAD_MAP to a JSON object mapping each comment databaseId (as a string) to its thread node ID, paging
-# every reviewThreads page and every thread's comments.
+# _thread_map: sets THREAD_MAP to a JSON object mapping each comment databaseId (as a string) to its thread node
+# ID, paging every reviewThreads page and every thread's comments.
 _thread_map() {
     local map='{}' cursor='null' page more q_threads q_comments tid ccursor
-    q_threads='query($o:String!,$n:String!,$pr:Int!,$after:String){ repository(owner:$o,name:$n){ pullRequest(number:$pr){
+    q_threads='query($o:String!,$n:String!,$pr:Int!,$after:String){
+        repository(owner:$o,name:$n){ pullRequest(number:$pr){
         reviewThreads(first:100, after:$after){ pageInfo{ hasNextPage endCursor }
           nodes{ id comments(first:100){ pageInfo{ hasNextPage endCursor } nodes{ databaseId } } } } } } }'
     q_comments='query($id:ID!,$after:String){ node(id:$id){ ... on PullRequestReviewThread{
@@ -204,7 +206,7 @@ _thread_map() {
                 map=$(printf '%s' "$RESP_BODY" | jq -c --argjson m "$map" --arg t "$tid" \
                     '$m + ([.data.node.comments.nodes[] | {key: (.databaseId | tostring), value: $t}] | from_entries)')
                 ccursor=$(printf '%s' "$RESP_BODY" | jq -r \
-                    'if .data.node.comments.pageInfo.hasNextPage then .data.node.comments.pageInfo.endCursor else "" end')
+                    '.data.node.comments.pageInfo | if .hasNextPage then .endCursor else "" end')
             done
         done < <(printf '%s' "$page" | jq -r \
             '.nodes[] | select(.comments.pageInfo.hasNextPage) | [.id, .comments.pageInfo.endCursor] | @tsv')
@@ -263,7 +265,8 @@ cmd_publish() {
     [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || _usage "--repo must be owner/name"
     [[ "$PR" =~ ^[1-9][0-9]*$ ]] || _usage "--pr must be a pull request number"
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || _usage "--commit must be a 40-character hex sha"
-    [[ "$event" =~ ^(APPROVE|REQUEST_CHANGES|COMMENT)$ ]] || _usage "--event must be APPROVE, REQUEST_CHANGES or COMMENT"
+    [[ "$event" =~ ^(APPROVE|REQUEST_CHANGES|COMMENT)$ ]] \
+        || _usage "--event must be APPROVE, REQUEST_CHANGES or COMMENT"
     [[ -f "$plan" ]] || _usage "--plan file not found: $plan"
     _validate_plan "$plan" || _usage "invalid plan: $plan"
     OWNER="${repo%%/*}"
@@ -273,7 +276,7 @@ cmd_publish() {
     trap 'rm -rf "$TMP_DIR"' EXIT
 
     local q body pr_id pending cleared='null' n i c path line side demoted='[]' unanchored='[]'
-    local threads=0 replies=0 skipped='[]' map reply_id tid new_body state url
+    local threads=0 replies=0 skipped='[]' map reply_id tid new_body state url vars
     body=$(jq -r '.body' "$plan")
 
     # 1. Clear the way.
@@ -283,7 +286,8 @@ cmd_publish() {
         || _fail preflight
     _has_errors && _fail preflight
     pr_id=$(printf '%s' "$RESP_BODY" | jq -r '.data.repository.pullRequest.id')
-    pending=$(printf '%s' "$RESP_BODY" | jq -c '[.data.repository.pullRequest.reviews.nodes[] | select(.viewerDidAuthor)]')
+    pending=$(printf '%s' "$RESP_BODY" \
+        | jq -c '[.data.repository.pullRequest.reviews.nodes[] | select(.viewerDidAuthor)]')
     if printf '%s' "$pending" | jq -e --arg m "$MARKER" 'any(.[]; .body | contains($m) | not)' >/dev/null; then
         jq -n '{error: "pending_review_exists"}'
         exit 2
@@ -300,7 +304,8 @@ cmd_publish() {
     _gql "$(_request "$q" "$(jq -cn --arg pr "$pr_id" --arg c "$commit" --arg b "$body" '{pr: $pr, c: $c, b: $b}')")" \
         || _fail create
     if _has_errors; then
-        if printf '%s' "$RESP_BODY" | jq -e 'any(.errors[]; .message | test("one pending review"; "i"))' >/dev/null; then
+        if printf '%s' "$RESP_BODY" \
+            | jq -e 'any(.errors[]; .message | test("one pending review"; "i"))' >/dev/null; then
             jq -n '{error: "pending_review_exists"}'
             exit 2
         fi
@@ -322,7 +327,8 @@ cmd_publish() {
             fi
             if _add_thread "$path" null null FILE "$(printf '%s' "$c" | jq -r '.body')"; then
                 threads=$((threads + 1))
-                demoted=$(jq -cn --argjson d "$demoted" --arg p "$path" --argjson l "$line" '$d + [{path: $p, line: $l}]')
+                demoted=$(jq -cn --argjson d "$demoted" --arg p "$path" --argjson l "$line" \
+                    '$d + [{path: $p, line: $l}]')
                 continue
             fi
         elif _add_thread "$path" null null FILE "$(printf '%s' "$c" | jq -r '.body')"; then
@@ -344,11 +350,12 @@ cmd_publish() {
             reply_id=$(printf '%s' "$c" | jq -r '.inReplyTo')
             tid=$(jq -rn --argjson m "$map" --arg k "$reply_id" '$m[$k] // ""')
             if [[ -z "$tid" ]]; then
-                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" '$s + [{inReplyTo: $r, reason: "thread not found"}]')
+                skipped=$(jq -cn --argjson s "$skipped" --argjson r "$reply_id" \
+                    '$s + [{inReplyTo: $r, reason: "thread not found"}]')
                 continue
             fi
-            _gql "$(_request "$q" "$(jq -cn --arg r "$REVIEW_ID" --arg t "$tid" --arg b "$(printf '%s' "$c" | jq -r '.body')" \
-                '{r: $r, t: $t, b: $b}')")" || _fail reply
+            vars=$(printf '%s' "$c" | jq -c --arg r "$REVIEW_ID" --arg t "$tid" '{r: $r, t: $t, b: .body}')
+            _gql "$(_request "$q" "$vars")" || _fail reply
             if _has_errors; then
                 printf '%s' "$RESP_BODY" | jq -e \
                     '.errors | all(.type == "NOT_FOUND" or .type == "UNPROCESSABLE" or .type == "FORBIDDEN")' \
@@ -397,7 +404,11 @@ cmd_publish() {
           cleared: $c}'
 }
 
-command -v jq >/dev/null 2>&1 || { echo '{"error":"usage","message":"jq is required"}'; echo "review-post: jq is required" >&2; exit 1; }
+if ! command -v jq >/dev/null 2>&1; then
+    echo '{"error":"usage","message":"jq is required"}'
+    echo "review-post: jq is required" >&2
+    exit 1
+fi
 
 case "${1-}" in
     publish) shift; cmd_publish "$@" ;;

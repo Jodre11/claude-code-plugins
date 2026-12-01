@@ -33,39 +33,71 @@ Filter the changed file list to `*.cs` files. If none match, emit the canonical 
 0 findings — no C# files in diff.
 ```
 
+## Target tree (MANDATORY)
+
+Inspect only the tree under `$REPO_DIR` (`includes/static-analysis-context.md` §1). In a
+`/review-gh-pr` run it is a review worktree checked out at the head under review, and the
+current working directory is a different checkout, often on the base branch. Every path you
+search, read or pass to `jb` must start with `$REPO_DIR/`. Never search, glob or inspect the
+current working directory, a parent of `$REPO_DIR`, or any other checkout, even when a search
+under `$REPO_DIR` finds nothing.
+
 ## Find affected solutions
 
-The repo may contain multiple `.sln` files. Determine which solutions are affected by the diff:
+A solution file is either `.sln` or `.slnx`. Determine which solutions are affected by the diff:
 
-1. Run `find "$REPO_DIR" -name '*.sln' -not -path '*/bin/*' -not -path '*/obj/*'` to locate all solution files (`$REPO_DIR` from `includes/static-analysis-context.md` §1 — the target repo, which may differ from the current directory).
-2. If exactly one `.sln` exists, use it.
-3. If multiple `.sln` files exist, scope to only affected solutions:
-   a. For each changed `.cs` file, find its containing `.csproj` by walking up the directory tree (look for the nearest `*.csproj`).
-   b. For each `.csproj` found, check which `.sln` files reference it by grepping each `.sln` for the `.csproj` filename or relative path.
-   c. Collect the unique set of affected `.sln` files.
-4. If no `.sln` file can be matched (orphaned `.cs` files), skip inspection and report:
-
-   ```
-   ## JetBrains InspectCode Findings
-
-   0 findings — could not determine solution for changed C# files.
-   ```
+1. Locate every solution file with the Glob tool, `path` set to `$REPO_DIR`, once with pattern
+   `**/*.sln` and once with `**/*.slnx`. Discard any result under a `bin/` or `obj/` directory,
+   and any result that does not start with `$REPO_DIR/`.
+2. If none is found, inspect nothing and report status `skipped` with the reason
+   `no .sln or .slnx solution under Repo dir`. Do not look anywhere else.
+3. If exactly one solution exists, use it.
+4. If several exist, scope to only the affected ones:
+   a. For each changed `.cs` file, find its containing `.csproj` by walking up the directory
+      tree under `$REPO_DIR` (look for the nearest `*.csproj`).
+   b. For each `.csproj` found, check which solution files reference it by grepping each
+      solution for the `.csproj` filename (a `.slnx` lists it in a `<Project Path="…">`
+      element, a `.sln` in a `Project(…)` line).
+   c. Collect the unique set of affected solution files.
+5. If no solution can be matched (orphaned `.cs` files), inspect nothing and report status
+   `skipped` with the reason `could not determine solution for changed C# files`.
 
 ## Tool invocation
 
 The temp-dir contract (`includes/static-analysis-context.md` §4) is satisfied by the `Use <path> for temporary files.` line in your prompt. The dispatcher resolves the absolute path before dispatching — you receive a concrete literal path (e.g. `/tmp/claude-5bf0f026-…/`), not an environment variable. Read the path from that line and use it directly in all Bash commands. If the line is entirely absent from your prompt, report the omission and stop.
 
-InspectCode writes its report to stdout when invoked with `--stdout`, so **no temp file is needed** — stream the XML directly and parse it inline. For each affected solution:
+InspectCode writes its report to stdout when invoked with `--stdout`, so **no temp file is needed** — stream the XML directly and parse it inline. Run each affected solution **exactly once**, in the foreground, passing its absolute path under `$REPO_DIR`:
 
 ```
-jb inspectcode --stdout --format=Xml --severity=WARNING -- <solution.sln>
+jb inspectcode --stdout --format=Xml --severity=WARNING -- <solution path>
 ```
 
-The `--` ends jb's options, so what follows is the solution path. Keep the options first and the `--` directly before the path.
+Set the Bash call's `timeout` to `600000`. Never set `run_in_background`, and never append
+`&`. The `--` ends jb's options, so what follows is the solution path. Keep the options first
+and the `--` directly before the path.
 
-With `--stdout`, the report XML goes to stdout and the tool's build/progress logging goes to stderr, so stdout is clean XML you can parse inline. Never invent or fall back to a bare `/tmp/` path.
+With `--stdout`, the report XML goes to stdout and the tool's build/progress logging goes to stderr, so stdout is clean XML you can parse inline. When the report is too large to show and the Bash result says where the full output was saved, search that saved file with the Grep tool; never re-run the solution to get it. Never invent or fall back to a bare `/tmp/` path.
 
-If `jb` is not installed or not on PATH, emit `Skipped — jb inspectcode not available on PATH.` per `includes/static-analysis-context.md` §3 and stop. If the command fails on a particular solution, report the error and continue with any remaining solutions.
+If `jb` is not installed or not on PATH, emit `Skipped — jb inspectcode not available on PATH.` per `includes/static-analysis-context.md` §3 and stop.
+
+If a run exits non-zero, times out, or its result says the command moved to the background,
+that solution is not inspected: record the reason and go on to the next solution. Never run a
+solution a second time, and never wait for, poll or read a backgrounded command's output (no
+`tail`, `sleep`, `timeout` or repeated `grep` on a task output file).
+
+## Run outcome
+
+The structured result carries a `status`. Report:
+
+- `ok` only when every affected solution was inspected under `$REPO_DIR`;
+- `skipped`, with `statusReason`, when there was nothing to inspect or `jb` is absent, as the
+  sections above say;
+- `failed`, with `statusReason` naming each solution that was not inspected and why, when any
+  affected solution was not inspected. Keep the findings from the solutions that were.
+
+`0 findings` with status `ok` means the head tree was inspected and is clean. Never report it
+for a tree you did not inspect. In the markdown output, a skipped or failed run replaces the
+findings with one line under the heading: `Skipped — <reason>.` or `Failed — <reason>.`
 
 ## Parse results
 

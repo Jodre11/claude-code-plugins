@@ -143,19 +143,41 @@ test_dlg_step36_present_both_sites() {
     fi
 }
 
-# The breadcrumb must be armed before the Workflow call: armed after it returns, a turn that ends
-# mid-review skips both the arm and the write, and the gate never fires (#95).
-test_dlg_armed_before_workflow_both_sites() {
-    local cr f arm call bad=()
+# The breadcrumb is armed only once the bundle returns. The review-core Workflow runs in the background, so turns
+# end while it runs; a breadcrumb written before the call made the gate block every one of them. This reverses the
+# arm-early ordering of #95: a turn that ends mid-review is resumed by the Workflow's task notification.
+test_dlg_armed_after_workflow_both_sites() {
+    local cr f call before bad=()
     cr=$(_dlg_cr_dir)
     for f in "skills/review-gh-pr/SKILL.md" "commands/pre-review.md"; do
-        arm=$(grep -nF '**Arm the durable log.**' "$cr/$f" | head -n 1 | cut -d: -f1)
         call=$(grep -nF 'Workflow({ name: "code-review-suite:review-core"' "$cr/$f" | head -n 1 | cut -d: -f1)
-        if [[ -z "$arm" || -z "$call" || "$arm" -ge "$call" ]]; then
-            bad+=("$f")
+        if [[ -z "$call" ]]; then
+            bad+=("$f(no Workflow call)")
+            continue
+        fi
+        before=$(head -n "$call" "$cr/$f")
+        if grep -qF '**Arm the durable log.**' <<<"$before" \
+            || ! grep -qF 'Write no durable-log breadcrumb before this call' <<<"$before"; then
+            bad+=("$f(armed before the call)")
+        fi
+        if ! grep -qF '`Write` it now that the bundle has returned' "$cr/$f"; then
+            bad+=("$f(Step 3.6 does not arm)")
         fi
     done
-    assert_equals "" "${bad[*]}" "durable-log breadcrumb is armed before the review-core Workflow call in both sites"
+    assert_equals "" "${bad[*]}" "durable-log breadcrumb is armed only after the review-core bundle returns, in both sites"
+}
+
+# The PR-mode ident is pr-<number>: a URL argument gave pr-https://..., which durable-log-write refuses.
+test_dlg_pr_ident_uses_number() {
+    local skill
+    skill="$(_dlg_cr_dir)/skills/review-gh-pr/SKILL.md"
+    if grep -qF 'pr-$ARGUMENTS' "$skill"; then
+        fail "durable-log ident uses \$PR_NUMBER" "SKILL.md still builds an ident from the raw argument"
+    elif grep -qF -- '--ident pr-$PR_NUMBER ' "$skill" && grep -qF '"ident":"pr-$PR_NUMBER"' "$skill"; then
+        pass "durable-log ident uses \$PR_NUMBER"
+    else
+        fail "durable-log ident uses \$PR_NUMBER" "writer flag or breadcrumb does not use pr-\$PR_NUMBER"
+    fi
 }
 
 test_dlg_writer_invoked_both_sites() {

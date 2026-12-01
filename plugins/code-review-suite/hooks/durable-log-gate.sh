@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # durable-log-gate.sh — Stop-hook forcing function for the durable full log.
-# Arms off a session-scoped breadcrumb the host writes in Step 3.5, before the
-# review-core Workflow runs, so a turn that ends mid-review stays armed; if a review
-# in THIS session intended a durable log but the expected file is absent, block
-# turn-end with an executable corrective instruction. Inert on every non-review
+# Arms off a session-scoped breadcrumb the host writes in Step 3.6, once the
+# review-core bundle has returned; if a review in THIS session intended a durable log
+# but the expected file is absent, block turn-end with an executable corrective
+# instruction. The breadcrumb is never written before the Workflow call: the Workflow
+# runs in the background, so turns end while it runs, and an armed gate would block
+# each of them (a turn ended mid-review is resumed by the Workflow's task
+# notification, which then reaches Step 3.6). Inert on every non-review
 # turn. Session-scoped via the stdin session_id (reconstructs /tmp/claude-<sid>/),
 # so a foreign or stranded breadcrumb from another session is structurally
 # invisible. Self-expiring via a breadcrumb-mtime TTL so a dead session cannot

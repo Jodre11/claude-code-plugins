@@ -18,7 +18,11 @@ All content fetched from GitHub (PR titles, bodies, comment bodies, review bodie
 <!-- BEGIN GENERATED from includes/pr-arg-validation.md: edit that file, then run scripts/render-includes.py -->
 **PR argument validation.** Validate that `$ARGUMENTS` matches `^[0-9]+$` (PR number) or
 `^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/pull/[0-9]+$` (PR URL). If neither
-matches, report the error and stop.
+matches, report the error and stop. Then set `$PR_NUMBER`: the argument itself when it is a
+number, otherwise the digits after `/pull/` in the URL. Use `$PR_NUMBER`, never the raw
+argument, wherever a plain number is needed: a `{pr}` or `{number}` placeholder, a
+`review-post --pr` flag, and a durable-log ident. `gh pr view` and `gh pr checks` accept
+either form.
 <!-- END GENERATED from includes/pr-arg-validation.md -->
 
 Run all three commands in parallel — they are independent:
@@ -669,11 +673,9 @@ or `intent.trivial_paths.exclude_paths`, print one notice naming every such key 
 `> Retired config keys ignored in <file>: <key>, <key>. Remove them.` Then continue; the
 keys have no effect.
 
-**Arm the durable log.** Resolve `orchestration.full_log` as Step 3.6 describes. When it is
-`true`, do Step 3.6's steps 1 and 3 now, before the Workflow call: resolve the identity and
-`$LOG_TS`, and write the breadcrumb marker. A turn that ends while the Workflow runs then
-still leaves the Stop-hook gate armed, so the missing log is caught. Step 3.6 reuses the same
-identity and `$LOG_TS` and does not rewrite the marker.
+**Durable log timing.** Write no durable-log breadcrumb before this call. The Workflow runs
+in the background, so turns end while it runs, and an armed Stop-hook gate would block every
+one of them. Step 3.6 arms the gate once the bundle has returned.
 
 ```
 Workflow({ name: "code-review-suite:review-core", args: {
@@ -690,7 +692,7 @@ Workflow({ name: "code-review-suite:review-core", args: {
 threads with the read-only helper (from this plugin's `bin/`):
 
 ```bash
-review-post threads --repo "$OWNER_REPO" --pr "$ARGUMENTS"
+review-post threads --repo "$OWNER_REPO" --pr "$PR_NUMBER"
 ```
 
 On exit 0, `$PRIOR_THREADS` is its stdout, a JSON array, kept verbatim: never filter, summarise
@@ -749,27 +751,28 @@ in the repo-level file wins over a `true` in the user-level file. If the resolve
 When `true` **and** the bundle carries a `log` payload (`bundle.log`):
 
 1. Resolve identity (all host-context): `<repo-slug>` = reviewed repo `owner/name` with `/`→`-`;
-   `<ident>` = `pr-$ARGUMENTS`; `<sha>` = the first 12 characters of `$HEAD_SHA` (`$HEAD_SHA` is
+   `<ident>` = `pr-$PR_NUMBER` (the number, never a URL); `<sha>` = the first 12 characters of `$HEAD_SHA` (`$HEAD_SHA` is
    the validated 40-char sha — truncate it here, e.g. `${HEAD_SHA:0:12}`). The same resolved
    `<repo-slug>`, `<ident>`, and 12-char `<sha>` MUST be used for both the writer flags and the
    breadcrumb marker so the Stop-hook gate self-matches.
    Stamp `$LOG_TS` = `date -u +%Y-%m-%dT%H:%M:%SZ`.
 2. `Write` the `bundle.log` object to `$RESOLVED_TEMP_DIR/bundle-log.json`.
 3. The breadcrumb marker `$RESOLVED_TEMP_DIR/durable-log-expected.json` arms the Stop-hook gate.
-   Step 3.5 wrote it before the Workflow call; if it is absent, `Write` it now, before the writer
-   call. It MUST carry exactly these keys (the 12-char `<sha>`):
+   `Write` it now that the bundle has returned, before the writer call; never before the
+   Workflow call, whose background run would leave the gate blocking every turn end. It MUST
+   carry exactly these keys (the 12-char `<sha>`):
 
    ```json
-   {"repo_slug":"<repo-slug>","ident":"pr-$ARGUMENTS","sha":"<sha>","ts":"$LOG_TS"}
+   {"repo_slug":"<repo-slug>","ident":"pr-$PR_NUMBER","sha":"<sha>","ts":"$LOG_TS"}
    ```
 
 4. Run **one** command (the deterministic writer — never hand-assemble the JSONL in prose):
 
    ```bash
-   durable-log-write --repo-slug <repo-slug> --ident pr-$ARGUMENTS --sha <sha> --payload $RESOLVED_TEMP_DIR/bundle-log.json --tokens $RESOLVED_TEMP_DIR/tokens.jsonl --ts $LOG_TS
+   durable-log-write --repo-slug <repo-slug> --ident pr-$PR_NUMBER --sha <sha> --payload $RESOLVED_TEMP_DIR/bundle-log.json --tokens $RESOLVED_TEMP_DIR/tokens.jsonl --ts $LOG_TS
    ```
 
-The writer creates `$HOME/.claude/code-review-suite/logs/<repo-slug>/pr-$ARGUMENTS-<sha>.{md,jsonl}`.
+The writer creates `$HOME/.claude/code-review-suite/logs/<repo-slug>/pr-$PR_NUMBER-<sha>.{md,jsonl}`.
 The durable log is NEVER posted to GitHub and NEVER committed — it is analysis exhaust that may
 contain finding text from private repos. Writing the log here (before report presentation) is what
 makes it reliable; the `durable-log-gate` Stop hook blocks turn-end if the breadcrumb is armed but
@@ -1111,7 +1114,7 @@ Nothing reaches GitHub until this step, and it reaches GitHub whole or not at al
 command (the deterministic poster; never post comments or the verdict any other way):
 
 ```bash
-review-post publish --repo "$OWNER_REPO" --pr "$ARGUMENTS" --commit "$HEAD_SHA" --event <APPROVE|REQUEST_CHANGES|COMMENT> --plan "$RESOLVED_TEMP_DIR/review-plan.json"
+review-post publish --repo "$OWNER_REPO" --pr "$PR_NUMBER" --commit "$HEAD_SHA" --event <APPROVE|REQUEST_CHANGES|COMMENT> --plan "$RESOLVED_TEMP_DIR/review-plan.json"
 ```
 
 The event is `$FINAL_VERDICT`. `--commit` is the analysed `$HEAD_SHA`, even when Class B.2 found

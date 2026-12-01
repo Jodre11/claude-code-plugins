@@ -789,7 +789,7 @@ test_skill_md_atomic_posting() {
             pass "atomic posting: Stages 5-6 omit '$lit'"
         fi
     done
-    if grep -qF 'review-post publish --repo "$OWNER_REPO" --pr "$ARGUMENTS" --commit "$HEAD_SHA"' <<<"$step6"; then
+    if grep -qF 'review-post publish --repo "$OWNER_REPO" --pr "$PR_NUMBER" --commit "$HEAD_SHA"' <<<"$step6"; then
         pass "atomic posting: Class C publishes on the analysed commit"
     else
         fail "atomic posting: Class C publishes on the analysed commit" "review-post publish call not found in Stage 6"
@@ -827,4 +827,26 @@ test_skill_md_stage6_thin_contract() {
             pass "Stage 6 thin contract: omits '$lit'"
         fi
     done
+}
+
+# A PR argument may be a URL. Every place that needs a plain number (a review-post --pr flag, a
+# durable-log ident, a {pr}/{number} placeholder) takes $PR_NUMBER, which the shared validation sets.
+test_pr_number_not_raw_argument() {
+    local cr="$REPO_ROOT/plugins/code-review-suite" f hits=()
+    for f in "$cr"/skills/*/SKILL.md "$cr"/commands/*.md "$cr"/includes/*.md; do
+        if grep -qE -- '--pr "?\$ARGUMENTS|pr-\$ARGUMENTS' "$f"; then
+            hits+=("${f#"$cr"/}")
+        fi
+    done
+    assert_equals "" "${hits[*]}" "no review-post --pr flag or durable-log ident takes the raw PR argument"
+    if grep -qF 'Then set `$PR_NUMBER`: the argument itself when it is a' "$cr/includes/pr-arg-validation.md"; then
+        pass "PR argument validation sets \$PR_NUMBER"
+    else
+        fail "PR argument validation sets \$PR_NUMBER" "includes/pr-arg-validation.md does not derive \$PR_NUMBER"
+    fi
+    if grep -qF 'review-post threads --repo "$OWNER_REPO" --pr "$PR_NUMBER"' "$cr/skills/review-gh-pr/SKILL.md"; then
+        pass "re-review thread listing passes \$PR_NUMBER"
+    else
+        fail "re-review thread listing passes \$PR_NUMBER" "review-post threads call not found with --pr \"\$PR_NUMBER\""
+    fi
 }

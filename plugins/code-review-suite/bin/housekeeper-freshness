@@ -1625,10 +1625,23 @@ def pyproject_unchecked_notes(pyproject_text):
     } for path in sorted(pyproject_text)]
 
 
+def _inside(real_root, path):
+    """True when `path`, resolved through symlinks, is `real_root` or lies beneath it."""
+    real = os.path.realpath(path)
+    return real == real_root or real.startswith(real_root.rstrip(os.sep) + os.sep)
+
+
 def collect_findings(root, changed_files, changed_lines, registry):
+    # Only the tree under root is audited: an absolute or `..` path in the changed-file list, or a
+    # symlink that resolves outside root, is never read.
+    real_root = os.path.realpath(root)
+
     def read(path):
+        full = os.path.join(root, path)
+        if os.path.isabs(path) or not _inside(real_root, full):
+            return None
         try:
-            with open(os.path.join(root, path), encoding="utf-8") as fh:
+            with open(full, encoding="utf-8") as fh:
                 return fh.read()
         except OSError:
             return None
@@ -1716,8 +1729,8 @@ def collect_findings(root, changed_files, changed_lines, registry):
 class _Once(argparse.Action):
     """Store an option's value, refusing a second occurrence.
 
-    The permission rule users grant pins the leading --root . and lets the rest vary; without
-    this, a later --root would silently override the pinned one.
+    The agent passes each option once; a repeated one is a malformed call, and silently taking
+    the last value could move the audit to a tree the caller did not name.
     """
 
     def __call__(self, parser, namespace, values, option_string=None):
@@ -1738,6 +1751,8 @@ def main(argv=None):
     parser.add_argument("--registry-fixtures", action=_Once,
                         default=os.environ.get("HOUSEKEEPER_REGISTRY_FIXTURES"))
     args = parser.parse_args(argv)
+    if not os.path.isdir(args.root):
+        parser.error("--root %s is not a directory" % args.root)
 
     with open(args.changed_files_from, encoding="utf-8") as fh:
         changed_files = [ln.strip() for ln in fh if ln.strip()]

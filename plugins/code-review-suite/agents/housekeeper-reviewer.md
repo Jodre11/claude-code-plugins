@@ -33,6 +33,17 @@ This specialist does NOT use the per-line `$CHANGED_LINES` output filter the way
 
 Severity is uniform `Suggestion` ("staleness is a smell, not a defect"). Every finding emits `Confidence: 100` per §6.
 
+## Target tree (MANDATORY)
+
+Audit only the tree under `$REPO_DIR` (`includes/static-analysis-context.md` §1). In a
+`/review-gh-pr` run it is a review worktree checked out at the head under review, and the
+current working directory is a different checkout, often on the base branch. Let `<REPO_DIR>`
+denote the absolute path on the prompt's `Repo dir:` line; when the prompt has no `Repo dir:`
+line, the current working directory is the target and `<REPO_DIR>` is `.`. Substitute that literal
+path wherever `<REPO_DIR>` appears below. Pass `<REPO_DIR>` as
+the engine's `--root`, and run any `git` command as `git -C <REPO_DIR> …`. Never pass the
+current working directory, a parent of `<REPO_DIR>` or any other checkout as the root.
+
 ## Tool resolution
 
 Run `python3 --version`. If absent, emit `Skipped — python3 not available on PATH.` and stop. If it reports a version below 3.9, emit `Skipped — python3 ≥3.9 required.` and stop. Python 3.9 and 3.10 are fine: the engine checks everything but `pyproject.toml` dependencies there, and says so itself in a `note` tuple (see Output). The engine ships in the plugin's `bin/` directory (on PATH as `housekeeper-freshness`); if `command -v housekeeper-freshness` is empty, emit `Skipped — housekeeper-freshness not available on PATH.` and stop.
@@ -51,7 +62,7 @@ The engine reads its two scope inputs from files. The pipeline orchestrator has 
    - **If your prompt has a `Changed files file: <abs-path>` line,** use that path directly as the engine's `--changed-files-from` argument — do NOT copy, re-write, or re-derive it. Skip to step 3.
    - **Otherwise** (standalone / direct-invocation run, no path line), write the list yourself to `<TEMP_DIR>/housekeeper-files.txt`:
      ```
-     git diff --name-only <diff-args> > <TEMP_DIR>/housekeeper-files.txt
+     git -C <REPO_DIR> diff --name-only <diff-args> > <TEMP_DIR>/housekeeper-files.txt
      ```
      Use the diff syntax determined by `$EMPTY_TREE_MODE` (two-arg when true, three-dot when false), as resolved by the base-context procedure. **If that file ends up empty** — no base resolved, or the working tree is not a git repository — fall back to the paths named in the `Changed lines:` block of your prompt: each non-blank, non-header entry has the shape `  <path>: <lines>`, so the text before the first colon is a changed file. Write one path per line using separate `printf` calls:
      ```
@@ -72,11 +83,11 @@ The engine reads its two scope inputs from files. The pipeline orchestrator has 
      printf '%s\n' 'package.json: 4' >> <TEMP_DIR>/housekeeper-lines.txt
      ```
 
-3. Run the engine (live registry mode — no `--registry-fixtures`), passing the two paths resolved in steps 1–2. When the prompt supplied them, that is the orchestrator's `Changed files file:` / `Changed lines file:`; otherwise it is the `<TEMP_DIR>` files you wrote:
+3. Run the engine (live registry mode — no `--registry-fixtures`), passing the two paths resolved in steps 1–2 and `<REPO_DIR>` (see Target tree) last. When the prompt supplied the paths, they are the orchestrator's `Changed files file:` / `Changed lines file:`; otherwise they are the `<TEMP_DIR>` files you wrote:
    ```
-   housekeeper-freshness --root . --changed-files-from <changed-files-path> --changed-lines-from <changed-lines-path>
+   housekeeper-freshness --changed-files-from <changed-files-path> --changed-lines-from <changed-lines-path> --root <REPO_DIR>
    ```
-   It prints a JSON array of stale-version tuples to stdout. Parse it inline.
+   Keep this argument order: `--root` comes last, so the permission rule that allows the command can pin its first option. The engine reads only files under `--root`; it prints a JSON array of stale-version tuples to stdout. Parse it inline.
 
 The engine is the sole source of truth for "what is stale" — it fetches live registry data and never emits a tuple without a trustworthy latest-GA answer. Do NOT add, drop, or re-judge tuples from trained knowledge.
 
@@ -91,7 +102,7 @@ If any Bash call in the invocation sequence is **denied** (permission denied, ho
 - Do NOT substitute a manual dependency analysis from trained knowledge under any circumstance. If the engine cannot run, the only permitted output is the FAILED status line. Fabricating dependency information violates the "engine is the sole source of truth" contract and produces misleading findings that cannot be verified.
 - Stop immediately after emitting the FAILED line. Do not attempt retries, alternative approaches, or partial results.
 
-The invocation sequence is the commands this file lists: `python3 --version`, `command -v housekeeper-freshness`, the fallback `git diff` and `printf` writes, and the engine run. A denied command outside that list is not a failure of the sequence: carry on with the listed steps and run the engine.
+The invocation sequence is the commands this file lists: `python3 --version`, `command -v housekeeper-freshness`, the fallback `git -C <REPO_DIR> diff` and `printf` writes, and the engine run. A denied command outside that list is not a failure of the sequence: carry on with the listed steps and run the engine.
 
 ## Output
 

@@ -132,6 +132,29 @@ LIST
     rm -rf "$dir"
 }
 
+# The housekeeper's root is the review worktree, a path that changes every run, so it goes last and
+# the rule pins the first option instead: a rule pinning `--root .` would allow only the wrong tree.
+test_review_doctor_housekeeper_rule_matches_agent() {
+    local dir out agent="$REPO_ROOT/plugins/code-review-suite/agents/housekeeper-reviewer.md" cmd
+    cmd='housekeeper-freshness --changed-files-from <changed-files-path>'
+    cmd+=' --changed-lines-from <changed-lines-path> --root <REPO_DIR>'
+    dir=$(mktemp -d)
+    _rd_env "$dir" "2.1.400"
+    out=$(_rd_run "$dir")
+    assert_matches '"Bash\(housekeeper-freshness --changed-files-from \*\)"' "$out" \
+        "review-doctor: the housekeeper rule pins --changed-files-from and ends in *"
+    assert_equals '1' "$(grep -c 'Bash(housekeeper-freshness --' <<<"$out")" \
+        "review-doctor: one rule runs the housekeeper engine"
+    assert_not_matches 'housekeeper-freshness --root' "$out" "review-doctor: no housekeeper rule pins a root"
+    if grep -qF -- "$cmd" "$agent"; then
+        pass "housekeeper-reviewer runs the engine with --root <REPO_DIR> last"
+    else
+        fail "housekeeper-reviewer runs the engine with --root <REPO_DIR> last" "not found in $agent"
+    fi
+    assert_equals '0' "$(grep -c -- '--root \.' "$agent")" "housekeeper-reviewer never passes --root ."
+    rm -rf "$dir"
+}
+
 # Writing the posting plan is local; publishing it is outward-facing and keeps its prompt.
 test_review_doctor_posting_keeps_its_prompt() {
     local dir out

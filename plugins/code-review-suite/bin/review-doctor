@@ -174,7 +174,7 @@ rules=(
     'Bash(date -u +%Y-%m-%dT%H:%M:%SZ)'
     'Bash(python3 --version)'
     'Bash(command -v housekeeper-freshness)'
-    'Bash(housekeeper-freshness --root . --changed-files-from *)'
+    'Bash(housekeeper-freshness --changed-files-from *)'
     'Bash(ruff --version)'
     'Bash(ruff check --no-cache --output-format=json -- *)'
     'Bash(trivy --version)'

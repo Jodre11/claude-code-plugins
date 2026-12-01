@@ -20,6 +20,26 @@ test_static_tool_isolation_ruff_skips_cache() {
     assert_equals 0 "$bare" "every ruff command carries --no-cache"
 }
 
+# The housekeeper audits the review tree named by `Repo dir:`, not the session's working directory,
+# which in a /review-gh-pr run is a different checkout.
+test_static_tool_isolation_housekeeper_audits_repo_dir() {
+    local agent="$REPO_ROOT/plugins/code-review-suite/agents/housekeeper-reviewer.md" lit bare
+    for lit in \
+        '## Target tree (MANDATORY)' \
+        'Pass `<REPO_DIR>` as' \
+        'the engine'"'"'s `--root`' \
+        'Never pass the' \
+        'git -C <REPO_DIR> diff --name-only'; do
+        if grep -qF -- "$lit" "$agent"; then
+            pass "housekeeper contract: contains '$lit'"
+        else
+            fail "housekeeper contract: contains '$lit'" "not found in $agent"
+        fi
+    done
+    bare=$(grep -E '^ *git ' "$agent" | grep -vc -- 'git -C <REPO_DIR> ' || true)
+    assert_equals 0 "$bare" "every housekeeper git command runs with -C <REPO_DIR>"
+}
+
 # jbinspect inspects only the tree under Repo dir (the review worktree), finds .slnx as well as .sln, runs each
 # solution once in the foreground, and never reports a clean pass for a tree it did not inspect. PR 511 of a C#
 # repo found no *.sln in the worktree (it uses .slnx), searched the session checkout on main instead, waited on a

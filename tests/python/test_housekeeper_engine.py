@@ -52,7 +52,7 @@ class ChassisTest(unittest.TestCase):
             self.assertEqual(json.loads(out.stdout), [])
 
     def test_repeated_option_is_refused(self):
-        # The granted rule pins the leading --root .; a second --root must not override it.
+        # A second --root must not silently move the audit to another tree.
         with tempfile.TemporaryDirectory() as d:
             files = pathlib.Path(d) / "files.txt"
             lines = pathlib.Path(d) / "lines.txt"
@@ -68,6 +68,79 @@ class ChassisTest(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
             self.assertIn("--root given more than once", out.stderr)
             self.assertEqual(out.stdout, "")
+
+
+def _write_workflow(root, runner, pad=0):
+    """Write .github/workflows/ci.yml under root, its runs-on line after `pad` comment lines."""
+    wf = pathlib.Path(root) / ".github/workflows"
+    wf.mkdir(parents=True, exist_ok=True)
+    (wf / "ci.yml").write_text(
+        "# pad\n" * pad + "jobs:\n  build:\n    runs-on: %s\n" % runner)
+    return wf / "ci.yml"
+
+
+class RootTest(unittest.TestCase):
+    """The engine audits only the tree under --root, whatever the working directory is."""
+
+    def _run(self, root, changed, cwd):
+        scratch = pathlib.Path(cwd).parent
+        files = scratch / "files.txt"
+        lines = scratch / "lines.txt"
+        files.write_text("".join(p + "\n" for p in changed))
+        lines.write_text("Changed lines:\n")
+        return subprocess.run(
+            [sys.executable, str(ENGINE),
+             "--changed-files-from", str(files),
+             "--changed-lines-from", str(lines),
+             "--root", str(root)],
+            capture_output=True, text=True, cwd=str(cwd))
+
+    def test_audits_root_not_working_directory(self):
+        # The /review-gh-pr shape: the session checkout (cwd) and the review worktree (root)
+        # hold different trees at the same paths.
+        with tempfile.TemporaryDirectory() as d:
+            session = pathlib.Path(d) / "session"
+            review = pathlib.Path(d) / "review"
+            _write_workflow(session, "ubuntu-20.04", pad=0)
+            _write_workflow(review, "ubuntu-22.04", pad=4)
+            out = self._run(review, [".github/workflows/ci.yml"], cwd=session)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            tuples = json.loads(out.stdout)
+            self.assertEqual([(t["current"], t["line"]) for t in tuples], [("ubuntu-22.04", 7)])
+
+    def test_missing_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            cwd = pathlib.Path(d) / "cwd"
+            cwd.mkdir()
+            _write_workflow(cwd, "ubuntu-20.04")
+            out = self._run(pathlib.Path(d) / "absent", [".github/workflows/ci.yml"], cwd=cwd)
+            self.assertEqual(out.returncode, 2)
+            self.assertIn("is not a directory", out.stderr)
+            self.assertEqual(out.stdout, "")
+
+    def test_paths_escaping_root_are_not_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            outside = pathlib.Path(d) / "outside"
+            review = pathlib.Path(d) / "review"
+            stale = _write_workflow(outside, "ubuntu-20.04")
+            (review / ".github/workflows").mkdir(parents=True)
+            (review / ".github/workflows/link.yml").symlink_to(stale)
+            changed = [
+                ".github/workflows/../../../outside/.github/workflows/ci.yml",
+                ".github/workflows/link.yml",
+            ]
+            out = self._run(review, changed, cwd=outside)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(json.loads(out.stdout), [])
+
+    def test_symlink_inside_root_is_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            review = pathlib.Path(d) / "review"
+            stale = _write_workflow(review, "ubuntu-20.04")
+            (review / ".github/workflows/link.yml").symlink_to(stale)
+            out = self._run(review, [".github/workflows/link.yml"], cwd=review)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual([t["file"] for t in json.loads(out.stdout)], [".github/workflows/link.yml"])
 
 
 class VersionCoreTest(unittest.TestCase):

@@ -545,11 +545,9 @@ or `intent.trivial_paths.exclude_paths`, print one notice naming every such key 
 `> Retired config keys ignored in <file>: <key>, <key>. Remove them.` Then continue; the
 keys have no effect.
 
-**Arm the durable log.** Resolve `orchestration.full_log` as Step 3.6 describes. When it is
-`true`, do Step 3.6's steps 1 and 3 now, before the Workflow call: resolve the identity and
-`$LOG_TS`, and write the breadcrumb marker. A turn that ends while the Workflow runs then
-still leaves the Stop-hook gate armed, so the missing log is caught. Step 3.6 reuses the same
-identity and `$LOG_TS` and does not rewrite the marker.
+**Durable log timing.** Write no durable-log breadcrumb before this call. The Workflow runs
+in the background, so turns end while it runs, and an armed Stop-hook gate would block every
+one of them. Step 3.6 arms the gate once the bundle has returned.
 
 ```
 Workflow({ name: "code-review-suite:review-core", args: {
@@ -566,7 +564,7 @@ Workflow({ name: "code-review-suite:review-core", args: {
 threads with the read-only helper (from this plugin's `bin/`):
 
 ```bash
-review-post threads --repo "$OWNER_REPO" --pr "$ARGUMENTS"
+review-post threads --repo "$OWNER_REPO" --pr "$PR_NUMBER"
 ```
 
 On exit 0, `$PRIOR_THREADS` is its stdout, a JSON array, kept verbatim: never filter, summarise
@@ -633,8 +631,9 @@ When `true` **and** the bundle carries a `log` payload (`bundle.log`):
    self-matches. Stamp `$LOG_TS` = `date -u +%Y-%m-%dT%H:%M:%SZ`.
 2. `Write` the `bundle.log` object to `$RESOLVED_TEMP_DIR/bundle-log.json`.
 3. The breadcrumb marker `$RESOLVED_TEMP_DIR/durable-log-expected.json` arms the Stop-hook gate.
-   Step 3.5 wrote it before the Workflow call; if it is absent, `Write` it now, before the writer
-   call. It MUST carry exactly these keys (the 12-char `<sha>`):
+   `Write` it now that the bundle has returned, before the writer call; never before the
+   Workflow call, whose background run would leave the gate blocking every turn end. It MUST
+   carry exactly these keys (the 12-char `<sha>`):
 
    ```json
    {"repo_slug":"<repo-slug>","ident":"<branch-slug>","sha":"<sha>","ts":"$LOG_TS"}

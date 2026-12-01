@@ -17,7 +17,11 @@ Examine a GitHub PR for unresolved review comments and address them systematical
 <!-- BEGIN GENERATED from includes/pr-arg-validation.md: edit that file, then run scripts/render-includes.py -->
 **PR argument validation.** Validate that `$ARGUMENTS` matches `^[0-9]+$` (PR number) or
 `^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+/pull/[0-9]+$` (PR URL). If neither
-matches, report the error and stop.
+matches, report the error and stop. Then set `$PR_NUMBER`: the argument itself when it is a
+number, otherwise the digits after `/pull/` in the URL. Use `$PR_NUMBER`, never the raw
+argument, wherever a plain number is needed: a `{pr}` or `{number}` placeholder, a
+`review-post --pr` flag, and a durable-log ident. `gh pr view` and `gh pr checks` accept
+either form.
 <!-- END GENERATED from includes/pr-arg-validation.md -->
 
 **The review marker.** code-review-suite ends every comment and review body it posts with the line
@@ -31,7 +35,7 @@ comment and review body by `$CURRENT_USER`, for example the comments a standalon
 ## Instructions
 
 ### 1. Resolve repository and branch context
-- Extract `$PR_NUMBER` from `$ARGUMENTS` — if it is a URL, take the final path segment; if it is already a bare integer, use it directly. Use `$PR_NUMBER` in place of `{number}` in all subsequent API calls.
+- Use `$PR_NUMBER` (set by the validation above) in place of `{number}` in all subsequent API calls.
 - Infer `$OWNER` and `$REPO` from the current git remote (`gh repo view --json owner,name --jq '.owner.login,.name'`), or extract from a PR URL if provided. Use these in place of `{owner}` and `{repo}` in all subsequent API calls.
 - Determine the current authenticated user: `gh api user --jq .login` — store as `$CURRENT_USER`. If this call fails, warn the user that GitHub authentication may be required and stop.
 - Run `git fetch` and check whether the local branch is behind its remote tracking branch. If behind, warn the user and ask whether to proceed — addressing comments on stale code risks merge conflicts.

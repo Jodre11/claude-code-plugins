@@ -19,3 +19,23 @@ test_static_tool_isolation_ruff_skips_cache() {
     assert_equals 2 "$calls" "ruff-reviewer has two ruff commands"
     assert_equals 0 "$bare" "every ruff command carries --no-cache"
 }
+
+# The housekeeper audits the review tree named by `Repo dir:`, not the session's working directory,
+# which in a /review-gh-pr run is a different checkout.
+test_static_tool_isolation_housekeeper_audits_repo_dir() {
+    local agent="$REPO_ROOT/plugins/code-review-suite/agents/housekeeper-reviewer.md" lit bare
+    for lit in \
+        '## Target tree (MANDATORY)' \
+        'Pass `<REPO_DIR>` as' \
+        'the engine'"'"'s `--root`' \
+        'Never pass the' \
+        'git -C <REPO_DIR> diff --name-only'; do
+        if grep -qF -- "$lit" "$agent"; then
+            pass "housekeeper contract: contains '$lit'"
+        else
+            fail "housekeeper contract: contains '$lit'" "not found in $agent"
+        fi
+    done
+    bare=$(grep -E '^ *git ' "$agent" | grep -vc -- 'git -C <REPO_DIR> ' || true)
+    assert_equals 0 "$bare" "every housekeeper git command runs with -C <REPO_DIR>"
+}

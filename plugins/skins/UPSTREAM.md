@@ -24,6 +24,7 @@
   `tests/rows.test.tsx` asserts the new default.
 - `.claude-plugin/plugin.json`: no `version` (this marketplace versions by commit), expanded to 2-space JSON.
 - `README.md`: install, update and develop sections rewritten for this marketplace; privacy section corrected.
+- `docs/previews/*`: a final newline added to each file, as this repository's conventions require.
 
 ## Review at this commit
 

@@ -439,12 +439,12 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(f["source"], "runner")
         self.assertEqual(f["item"], "ubuntu")
         self.assertEqual(f["current"], "ubuntu-22.04")
-        self.assertEqual(f["latest_ga"], "ubuntu-24.04")
+        self.assertEqual(f["latest_ga"], "ubuntu-26.04")
 
     def test_runner_silent_when_latest(self):
         findings = self.m.collect_runners(
             [".github/workflows/ci.yml"],
-            {".github/workflows/ci.yml": "    runs-on: ubuntu-24.04\n"},
+            {".github/workflows/ci.yml": "    runs-on: ubuntu-26.04\n"},
             {".github/workflows/ci.yml": {1}})
         self.assertEqual(findings, [])
 
@@ -459,7 +459,7 @@ class RunnerTest(unittest.TestCase):
             {".github/workflows/ci.yml": {1, 2}})
         items = sorted((f["item"], f["current"], f["latest_ga"]) for f in findings)
         self.assertEqual(items, [
-            ("ubuntu", "ubuntu-22.04", "ubuntu-24.04"),
+            ("ubuntu", "ubuntu-22.04", "ubuntu-26.04"),
             ("windows", "windows-2022", "windows-2025"),
         ])
 

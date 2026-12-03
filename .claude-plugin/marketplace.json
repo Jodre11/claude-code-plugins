@@ -43,6 +43,11 @@
       "name": "reply-fit",
       "description": "Fit a conversational reply to what was asked, then strip AI tells — independent fit reviewer plus a vendored humanizer",
       "source": "./plugins/reply-fit"
+    },
+    {
+      "name": "skins",
+      "description": "Transcript skins: tool rows with icons and timings, diff, table, code and Mermaid cards, a usage band and fifteen themes. Reviewed copy of hellosverre/claude-skins (MIT), no network calls",
+      "source": "./plugins/skins"
     }
   ]
 }

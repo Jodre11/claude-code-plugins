@@ -5,8 +5,8 @@
 - **Confidence:** 100
 - **Severity:** Suggestion
 - **Rule:** housekeeper/runner
-- **Description:** ubuntu-22.04 is at ubuntu-22.04; latest GA is ubuntu-24.04.
-- **Suggested fix:** Upgrade ubuntu to ubuntu-24.04.
+- **Description:** ubuntu-22.04 is at ubuntu-22.04; latest GA is ubuntu-26.04.
+- **Suggested fix:** Upgrade ubuntu to ubuntu-26.04.
 
 ### Finding — actions/checkout behind latest GA
 - **File:** .github/workflows/ci.yml:7

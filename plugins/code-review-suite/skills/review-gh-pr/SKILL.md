@@ -405,7 +405,7 @@ If `$REVIEW_MODE` is `local`, skip this entire section and continue to Step 1.
 Run:
 
 ```bash
-gh pr checks "$ARGUMENTS" --json name,state,workflow,link,description,event --jq '.[]'
+gh pr checks "$ARGUMENTS" --json name,state,workflow,link,description --jq '.[]'
 ```
 
 Store the parsed list as `$CI_CHECKS`. If the call fails (e.g. no CI configured), set
@@ -424,17 +424,16 @@ non-green because "we don't know yet" answers the question "has CI passed?" with
 
 A non-green check is **review-gated** when it is red only because a review or approval is
 missing, so the review this run would post is what clears it. Treat a check as review-gated
-when either holds:
+only when its `c.name` or `c.description` says it is waiting on a review or approval — for
+example a check named `Review present`, or a description such as `needs non-author APPROVED
+on <sha>`, `needs a codeowner APPROVED on head`, or `changes requested by <user> and not
+followed by a later approval`.
 
-- `c.event` is `pull_request_review` or `pull_request_review_comment`; or
-- its `c.name` or `c.description` says it is waiting on a review or approval — for example a
-  check named `Review present`, or a description such as `needs non-author APPROVED on
-  <sha>`, `needs a codeowner APPROVED on head`, or `changes requested by <user> and not
-  followed by a later approval`.
-
-A check that runs a review or analysis of its own and fails on what it found (a lint, a
-code-scanning job, a bot reviewer reporting findings) is not review-gated. When it is unclear
-which kind a check is, it is not review-gated.
+How a check was triggered does not make it review-gated: a build or test run started by a
+`pull_request_review` event still tests the code. A check that runs a review or analysis of
+its own and fails on what it found (a lint, a code-scanning job, a bot reviewer reporting
+findings) is not review-gated either. When it is unclear which kind a check is, it is not
+review-gated.
 
 Compute `$CI_REVIEW_GATED` = list of `(c.name, c.state)` for every review-gated check, and
 `$CI_NON_GREEN` = list of `(c.name, c.state)` for every other non-green check.

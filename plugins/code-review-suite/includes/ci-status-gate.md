@@ -9,7 +9,8 @@ WHY INLINED: same rationale as review-pipeline.md — agents skip file-path refe
 must see the rule in context. PR #10 incident, 2026-05-05.
 
 In mode `local` this section is a no-op (no PR exists). In mode `pr` it halts the
-review on any non-green-and-settled CI state. The implementer is responsible for
+review on any non-green-and-settled CI state, except a check that is red only because a
+review is missing (0.6.3), which the review itself clears. The implementer is responsible for
 ensuring CI is green before requesting review; if there is doubt, that is itself a
 review failure. The plugin enforces this by refusing to spend tokens on a doomed run.
 
@@ -27,7 +28,7 @@ If `$REVIEW_MODE` is `local`, skip this entire section and continue to Step 1.
 Run:
 
 ```bash
-gh pr checks "$ARGUMENTS" --json name,state,workflow,link --jq '.[]'
+gh pr checks "$ARGUMENTS" --json name,state,workflow,link,description,event --jq '.[]'
 ```
 
 Store the parsed list as `$CI_CHECKS`. If the call fails (e.g. no CI configured), set
@@ -44,12 +45,31 @@ Any other state — `FAILURE`, `ERROR`, `ACTION_REQUIRED`, `TIMED_OUT`, `IN_PROG
 non-green because "we don't know yet" answers the question "has CI passed?" with
 "doubt", which is itself a review failure.
 
-Compute `$CI_NON_GREEN` = list of `(c.name, c.state)` for every non-green check.
+A non-green check is **review-gated** when it is red only because a review or approval is
+missing, so the review this run would post is what clears it. Treat a check as review-gated
+when either holds:
+
+- `c.event` is `pull_request_review` or `pull_request_review_comment`; or
+- its `c.name` or `c.description` says it is waiting on a review or approval — for example a
+  check named `Review present`, or a description such as `needs non-author APPROVED on
+  <sha>`, `needs a codeowner APPROVED on head`, or `changes requested by <user> and not
+  followed by a later approval`.
+
+A check that runs a review or analysis of its own and fails on what it found (a lint, a
+code-scanning job, a bot reviewer reporting findings) is not review-gated. When it is unclear
+which kind a check is, it is not review-gated.
+
+Compute `$CI_REVIEW_GATED` = list of `(c.name, c.state)` for every review-gated check, and
+`$CI_NON_GREEN` = list of `(c.name, c.state)` for every other non-green check.
 
 ### 0.6.4 Halt or proceed
 
-If `$CI_NON_GREEN` is empty: announce `> CI: all checks green and settled` and continue
-to Step 1.
+If `$CI_NON_GREEN` and `$CI_REVIEW_GATED` are both empty: announce
+`> CI: all checks green and settled` and continue to Step 1.
+
+If `$CI_NON_GREEN` is empty and `$CI_REVIEW_GATED` is not: announce
+`> CI: all checks green and settled except review-gated <c.name (c.state)>, ...; proceeding`
+and continue to Step 1. A review-gated check never halts the review.
 
 Otherwise, halt the review. Print:
 
@@ -69,9 +89,14 @@ The halt is final — there is no acknowledge-to-proceed prompt. Stop the pipeli
 
 <!-- COUPLING: this hard halt is the only CI guard. The verdict is computed in code
 (the verdict step in `workflows/review-core.js`), which never reads CI state: if review-core
-is reached, CI is green by construction.
+is reached, every check that tests the code is green by construction.
 
-If this halt is ever softened — restoring an acknowledge-to-proceed path, exempting
+The review-gated exemption does not breach that: such a check carries no signal about the
+code, only about whether a review exists, and the review this run posts is what clears it.
+Halting on it deadlocks: the gate waits for the review and the review waits for the gate.
+Keep the exemption that narrow.
+
+If this halt is ever softened further — restoring an acknowledge-to-proceed path, exempting
 specific check states such as `TIMED_OUT`, or reintroducing a transient-vs-definitive
 classification — add a CI rule to review-core's verdict as defence in depth. A single
 softened gate with no verdict-side check would let review-core emit APPROVE on a failing CI

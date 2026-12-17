@@ -852,21 +852,20 @@ test_thin_core_rereview_delta_scope() {
             "description":"Hardcoded password.","suggested_fix":"Remove."}]}'
     specs=$(echo "$specs" | jq -c .)
     out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")" "$specs")
-    assert_equals \
-        'inline:true:-|inline:false:missed|drop:false:-|inline:false:missed|inline:false:missed|inline:true:-' \
-        "$(echo "$out" | jq -r \
-            '[.bundle.log.findings[] | "\(.posting):\(.blocking):\(.annotation // "-")"] | join("|")')" \
-        "rereview: outside the delta (pre-anchor line) an Important posts as missed, a nit drops, a Critical stays"
+    assert_equals 'inline:true|drop:false|drop:false|drop:false|drop:false|inline:true' \
+        "$(echo "$out" | jq -r '[.bundle.log.findings[] | "\(.posting):\(.blocking)"] | join("|")')" \
+        "rereview: outside the delta (pre-anchor line) an Important and a nit drop, a Critical stays"
     assert_equals 'outside-delta' "$(echo "$out" | jq -r '.bundle.log.findings[2].filtered')" \
         "rereview: a dropped outside finding is logged as outside-delta"
     assert_equals 'REQUEST_CHANGES|2' "$(echo "$out" | jq -r '"\(.bundle.verdict)|\(.bundle.counts.blocking)"')" \
         "rereview: only the in-delta Important and the allow-listed Critical block"
-    assert_matches '\*\*Important\*\* — Missed in the last review; not blocking this re-review' \
-        "$(echo "$out" | jq -r '.bundle.comments[] | select(.line == 12) | .body')" "rereview: a missed finding says so"
+    assert_equals '0' "$(echo "$out" | jq -r '[.bundle.comments[] | select(.line == 12)] | length')" \
+        "rereview: an outside-delta Important posts no inline comment"
     assert_matches 'changes since `ccccccc`' "$(echo "$out" | jq -r '.bundle.bodyText')" \
         "rereview: the receipt names the last review"
     out=$(_tc_run "$(_tc_rr_args null)" "$(_tc_native_text "$(echo "$nat" | jq -c .)")" "$specs")
-    assert_equals '0' "$(echo "$out" | jq -r '[.bundle.log.findings[] | select(.annotation == "missed")] | length')" \
+    assert_equals '0' \
+        "$(echo "$out" | jq -r '[.bundle.log.findings[] | select(.filtered == "outside-delta")] | length')" \
         "rereview: with the delta unavailable every changed line is in scope"
     assert_matches 'prior review commit unavailable, whole change in scope' \
         "$(echo "$out" | jq -r '.bundle.bodyText')" "rereview: the receipt says the prior commit was unavailable"
@@ -876,7 +875,8 @@ test_thin_core_rereview_collisions() {
     local nat threads out reply
     nat='[{"file":"stats.py","line":17,"summary":"Still wrong.","failure_scenario":"x","severity":"important"},
           {"file":"stats.py","line":12,"summary":"Untouched spot.","failure_scenario":"x","severity":"important"}]'
-    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 stats.py 11 LINE false)]"
+    # T2 blocks, so the outside-delta finding beside it restates it and survives step 1 to be absorbed.
+    threads="[$(_tc_thread T1 101 stats.py 18 LINE true),$(_tc_thread T2 201 stats.py 11 LINE true)]"
     out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
     reply=$(echo "$out" | jq -r '.bundle.replies[0].body')
     assert_equals '1|101|stats.py:17|0' \
@@ -893,9 +893,9 @@ test_thin_core_rereview_collisions() {
         "rereview: the index marks a reply"
     assert_equals '0|1' "$(_tc_judge_count "$out")|$(echo "$out" | jq -r '.bundle.counts.blocking')" \
         "rereview: matched threads are not judged; a reply still counts"
-    assert_equals 'REQUEST_CHANGES|1|2' \
+    assert_equals 'REQUEST_CHANGES|2|2' \
         "$(echo "$out" | jq -r '.bundle | "\(.verdict)|\(.rereview.carriedBlockers)|\(.rereview.open)"')" \
-        "rereview: a matched blocking thread is one carried blocker, its group not counted again"
+        "rereview: each matched blocking thread is one carried blocker, its group not counted again"
 }
 
 test_thin_core_rereview_judges() {
@@ -1025,9 +1025,9 @@ test_thin_core_rereview_resolved_blocker_still_blocks() {
           {"file":"stats.py","line":40,"summary":"Elsewhere.","failure_scenario":"x","severity":"important"}]'
     threads="[$(_tc_thread R1 101 stats.py 13 LINE true | jq -c '.isResolved = true')]"
     out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
-    assert_equals 'true:-|false:missed' \
-        "$(echo "$out" | jq -r '[.bundle.log.findings[] | "\(.blocking):\(.annotation // "-")"] | join("|")')" \
-        "rereview: an outside Important at an author-resolved blocking thread keeps blocking; elsewhere it is missed"
+    assert_equals 'inline:true|drop:false' \
+        "$(echo "$out" | jq -r '[.bundle.log.findings[] | "\(.posting):\(.blocking)"] | join("|")')" \
+        "rereview: an outside Important at a resolved, unchanged blocking thread keeps blocking; elsewhere it drops"
     assert_equals 'REQUEST_CHANGES|0|0|0' \
         "$(echo "$out" | jq -r '.bundle | "\(.verdict)|\(.rereview.open)|\(.rereview.carriedBlockers)"')|$(
             _tc_judge_count "$out")" \
@@ -1043,4 +1043,46 @@ test_thin_core_rereview_evidence_bound_to_thread_file() {
     assert_equals 'unclear|1' \
         "$(echo "$out" | jq -r '"\(.bundle.log.rereview.verdicts.T1.status)|\(.bundle.rereview.carriedBlockers)"')" \
         "rereview: a fixed vote citing a changed line in another file does not clear the thread"
+}
+
+# Issue #196: a resolved, fixed FILE blocker no longer makes its whole file blocking, nor does a resolved LINE blocker
+# whose line changed.
+test_thin_core_rereview_resolved_fixed_file_blocker() {
+    local nat threads out
+    nat='[{"file":"stats.py","line":12,"summary":"New concern.","failure_scenario":"x","severity":"important"}]'
+    threads="[$(_tc_thread F1 101 stats.py null FILE true | jq -c '.isResolved = true'),
+              $(_tc_thread R2 201 stats.py 15 LINE true | jq -c '.isResolved = true')]"
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
+    assert_equals 'drop:false:outside-delta' \
+        "$(echo "$out" | jq -r '.bundle.log.findings[0] | "\(.posting):\(.blocking):\(.filtered)"')" \
+        "rereview: an outside Important beside a resolved, fixed blocker drops"
+    assert_equals 'APPROVE|0|0' \
+        "$(echo "$out" | jq -r '.bundle | "\(.verdict)|\(.comments | length)|\(.counts.blocking)"')" \
+        "rereview: a resolved, fixed FILE blocker plus a new outside Important approves with no inline comment"
+    assert_matches '2 earlier comments found fixed · 0 still open, blocking · 0 still open, not blocking' \
+        "$(echo "$out" | jq -r '.bundle.bodyText')" "rereview: already-resolved threads count as found fixed"
+    assert_equals '2' "$(echo "$out" | jq -r '.bundle.rereview.resolved')" \
+        "rereview: the bundle's resolved count includes already-resolved threads"
+}
+
+test_thin_core_rereview_open_line_blocker_restated() {
+    local nat threads out
+    nat='[{"file":"stats.py","line":12,"summary":"Same old bug.","failure_scenario":"x","severity":"important"}]'
+    threads="[$(_tc_thread T1 101 stats.py 11 LINE true)]"
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA" "$threads")" "$(_tc_native_text "$(echo "$nat" | jq -c .)")")
+    assert_equals 'true|already-open|REQUEST_CHANGES|1|0' \
+        "$(echo "$out" | jq -r '.bundle | "\(.log.findings[0].blocking)|\(.log.findings[0].filtered)|\(
+            .verdict)|\(.rereview.carriedBlockers)|\(.comments | length)"')" \
+        "rereview: an outside Important restating an open, unfixed LINE blocker still blocks"
+}
+
+test_thin_core_rereview_outside_critical_blocks() {
+    local specs out
+    specs=$(jq -cn '{"ruff":[{"file":"lib/a.py","line":3,"rule_id":"S105","severity":"Critical",
+            "description":"Hardcoded password.","suggested_fix":"Remove."}]}')
+    out=$(_tc_run "$(_tc_rr_args "$_TC_DELTA")" "$(_tc_native_text '[]')" "$specs")
+    assert_equals 'inline:true|REQUEST_CHANGES|1' \
+        "$(echo "$out" | jq -r '.bundle | "\(.log.findings[0].posting):\(.log.findings[0].blocking)|\(
+            .verdict)|\(.comments | length)"')" \
+        "rereview: an outside-delta Critical still blocks and posts"
 }

@@ -114,7 +114,6 @@ const JUDGE_SCHEMA = {
 // The three thread-judge seats. Each prompt opens with its seat's name so the three prompts are not byte-identical
 // (identical prompts collapse three draws into one). Inlined here, above resolvedArgs, for the temporal dead zone.
 const JUDGE_SEATS = ['Rowan', 'Hazel', 'Linden']
-const MISSED_NOTE = 'Missed in the last review; not blocking this re-review'
 
 // Static-analysis specialists: tool-derived findings whose severity is the tool's mapping.
 const STATIC = new Set(['jbinspect', 'eslint', 'ruff', 'trivy', 'housekeeper'])
@@ -370,8 +369,10 @@ if (rr) {
         statuses,
         carried,
         unblocked,
+        // Threads resolved before this run are counted as fixed: the body would otherwise read "0 found fixed"
+        // when every earlier comment was fixed and resolved.
         counts: {
-            resolved: Object.values(statuses).filter(s => s.status === 'fixed').length,
+            resolved: Object.values(statuses).filter(s => s.status === 'fixed').length + rr.resolved.length,
             open: rr.threads.filter(t => statuses[t.id]?.status !== 'fixed').length,
             carriedBlockers: carried.length,
         },
@@ -546,36 +547,38 @@ function isPriorThread(t) {
         && (t.isResolved === undefined || typeof t.isResolved === 'boolean')
 }
 
-// Step 1, in place: a surfaced finding outside the delta is dropped unless it blocks; an outside Important posts
-// as missed and not blocking; an outside Critical (only an allow-listed static one blocks) is unchanged. A finding
-// is in the delta when its file is and its pre-anchor line is a delta line; a file-level one when its file is; a
-// fileless one never. An outside Important at the spot of an earlier blocking thread (open or resolved) keeps
-// blocking: the last review flagged it too, so it was not missed, and resolving a thread without changing the code
-// must not clear the block.
+// Step 1, in place: a re-review never reopens code the last review saw, so a surfaced finding outside the delta is
+// dropped (`outside-delta`) unless it blocks and is either Critical (only an allow-listed static one blocks) or an
+// Important restating an earlier blocking thread whose code is unchanged; those stay as they are. A finding is in
+// the delta when its file is and its pre-anchor line is a delta line; a file-level one when its file is; a fileless
+// one never. The restating rule covers resolved threads too: resolving a thread without changing its code must not
+// clear the block.
 function scopeToDelta(findings, delta, earlier = []) {
     for (const f of findings) {
         if (f.posting !== 'inline') continue
         if (inDelta(f, delta)) continue
-        if (!f.blocking) {
+        const keep = f.blocking && (f.severity === 'Critical' || atEarlierBlocker(f, earlier, delta))
+        if (!keep) {
+            f.blocking = false
             f.posting = 'drop'
             f.filtered = 'outside-delta'
-        } else if (f.severity === 'Important' && !atEarlierBlocker(f, earlier)) {
-            f.blocking = false
-            f.annotation = 'missed'
         }
     }
     return findings
 }
 
-// True when an earlier blocking thread sits where the finding points: a LINE thread within CLUSTER_WINDOW of its
-// pre-anchor line, or a FILE thread on its file. An outdated thread has no line and matches nothing.
-function atEarlierBlocker(f, threads) {
+// True when the finding restates an earlier blocking thread whose code is unchanged: a LINE thread on its file within
+// CLUSTER_WINDOW of its pre-anchor line, not outdated, whose own line is not in the delta. A FILE thread matches
+// nothing: it names no spot, so it cannot show the finding is the same concern (an open one is still judged and
+// carried on its own), and a thread whose code changed, resolved or not, was fixed or moved and keeps nothing blocking.
+function atEarlierBlocker(f, threads, delta) {
     const file = (f.file ?? '').trim()
     const named = Number.isInteger(f.namedLine) ? f.namedLine : f.line
-    return threads.some(t => t.blocking === true && t.path === file && (
-        t.subjectType === 'FILE'
-        || (named > 0 && t.isOutdated !== true && Number.isInteger(t.line)
-            && Math.abs(t.line - named) <= CLUSTER_WINDOW)))
+    if (!(named > 0)) return false
+    const changed = Object.prototype.hasOwnProperty.call(delta, file) ? delta[file] : new Set()
+    return threads.some(t => t.blocking === true && t.path === file && t.subjectType === 'LINE'
+        && t.isOutdated !== true && Number.isInteger(t.line) && !changed.has(t.line)
+        && Math.abs(t.line - named) <= CLUSTER_WINDOW)
 }
 
 function inDelta(f, delta) {
@@ -965,7 +968,6 @@ function renderCommentBody(f, showSource = false) {
     let s = `**${f.severity}**`
     if (showSource) s += ` (${f.source})`
     if (f.annotation === 'pre-existing') s += ' — Pre-existing, not blocking'
-    else if (f.annotation === 'missed') s += ` — ${MISSED_NOTE}`
     else if (f.filtered === 'severity-unreachable') s += ` — ${NOT_ALLOW_LISTED}`
     s += `\n\n${f.description}`
     if (f.failure_scenario) s += `\n\n${f.failure_scenario}`
@@ -1121,7 +1123,6 @@ function renderBodyNotes(postedSet, showSource = false) {
         if (f.origin) s += ` \`${f.origin}\` —`
         s += ` ${f.description}`
         if (f.annotation === 'pre-existing') s += ' _(pre-existing, not blocking)_'
-        else if (f.annotation === 'missed') s += ` _(${MISSED_NOTE.toLowerCase()})_`
         else if (f.filtered === 'severity-unreachable') s += ` _(${NOT_ALLOW_LISTED})_`
         if (f.failure_scenario) s += `\n\n  ${f.failure_scenario}`
         if (f.suggested_fix) s += `\n\n  **Suggested fix:** ${f.suggested_fix}`

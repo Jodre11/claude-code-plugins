@@ -119,13 +119,16 @@ A self-re-review runs the same review pipeline as a first review. The only diffe
 Step 3.5 lists the suite's earlier threads and passes both to review-core. review-core applies
 the re-review rules in code:
 
-- a finding on a line the last review already saw does not block unless it is Critical or sits
-  where an earlier blocking comment was; a non-blocking one there is dropped;
+- a re-review never reopens code the last review saw: a finding on a line it already saw is
+  dropped, not posted, unless it is Critical or restates an earlier blocking comment whose line
+  is unchanged (resolved or not), and then it blocks; a file-level earlier comment, or one whose
+  code changed, keeps nothing blocking;
 - a finding beside one of the suite's open threads is not posted again: it becomes a reply on
   that thread when its code changed, and is absorbed when it did not;
 - three judges decide whether each other open thread is now fixed; an earlier blocking thread
   that is not fixed keeps the verdict at `REQUEST_CHANGES`;
-- the body gains a `Since the last review` section.
+- the body gains a `Since the last review` section; earlier threads already resolved count as
+  found fixed.
 
 Do not review the diff yourself, re-raise or reply to the suite's own threads, or soften the
 verdict by hand: the bundle already did all of it.
@@ -1039,7 +1042,8 @@ count line.
 
 On a re-review (`bundle.rereview` present), add one line under the count line in either
 prompt: `>   Earlier comments: <R> found fixed; <O> still open (<C> blocking)`, where `<R>`,
-`<O>` and `<C>` are `bundle.rereview.resolved`, `.open` and `.carriedBlockers`. A carried
+`<O>` and `<C>` are `bundle.rereview.resolved` (already-resolved threads included), `.open`
+and `.carriedBlockers`. A carried
 blocker is why a re-review can propose `REQUEST_CHANGES` with no new blocking finding; when the
 author's reply settled it, the user overrides here.
 

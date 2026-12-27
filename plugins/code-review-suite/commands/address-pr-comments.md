@@ -97,7 +97,7 @@ gh api graphql -f query='
 ```bash
 gh api repos/{owner}/{repo}/pulls/{number}/comments --paginate
 ```
-**IMPORTANT**: Always use `--paginate`. The default page size is 30; without it, comments beyond page 1 are silently dropped.
+Always use `--paginate`. The default page size is 30; without it, comments beyond page 1 are silently dropped.
 
 #### 2.3. Fetch review-level comments
 Inline comments are attached to diff lines. Reviewers can also leave feedback in the review body (top-level text when submitting a review). These are a separate entity. Fetch and filter in one step — the `gh --jq` stage pre-filters to non-empty bodies using the gojq-safe `| not` idiom; the piped `jq` stage uses `--arg` to safely inject the login (standard `jq` supports `!=`):

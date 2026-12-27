@@ -847,7 +847,7 @@ Resolved threads are hidden on the PR conversation page. Replying to a resolved 
 - **If you disagree or the comment is inaccurate**: Reply with the correction and the evidence for it. It is important to correct misleading feedback so the author isn't sent on a wild goose chase.
 - **If the point is already well-covered**: Skip it entirely
 
-**IMPORTANT:** Always check open comments for accuracy. Inaccurate or misleading comments must be disputed - do not let incorrect feedback stand unchallenged.
+Check every open comment for accuracy, and dispute any that is inaccurate or misleading.
 
 ## Stage 4: Re-check PR State Before Posting
 
@@ -927,7 +927,7 @@ This stage writes a local file and makes no GitHub call: nothing is posted until
 - `resolve` is `bundle.resolve` verbatim. Omit the key when it is empty, which it always is
   until thread resolution ships.
 
-**IMPORTANT:** Only reply to **open (unresolved)** comment threads. Never reply to resolved threads — replies to resolved threads remain hidden and will be ignored. If a resolved thread contains an issue that is still present in the code, add a new standalone comment instead. The bundle's replies follow the same rule without your help: one whose thread was resolved by posting time goes out as its `fallback` comment instead.
+Only reply to open (unresolved) comment threads. Never reply to resolved threads — replies to resolved threads remain hidden and will be ignored. If a resolved thread contains an issue that is still present in the code, add a new standalone comment instead. The bundle's replies follow the same rule without your help: one whose thread was resolved by posting time goes out as its `fallback` comment instead.
 
 Every comment stays its own thread, so each resolves independently. Do not copy existing code
 into a comment: the line attachment provides the code context.
